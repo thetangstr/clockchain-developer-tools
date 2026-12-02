@@ -832,6 +832,8 @@ test("resolved compose config gives mcp durable handshake state and relay defaul
   assert.equal(mcp.environment.AGENT_HANDSHAKE_V2_INVITATION_FILE, "/app/state/agent-handshake-v2-invitations.json");
   assert.equal(mcp.environment.AGENT_HANDSHAKE_V2_STATE_FILE, "/app/state/agent-handshake-v2-state.json");
   assert.equal(mcp.environment.AGENT_HANDSHAKE_TRUSTED_PROXY, "172.30.0.3");
+  // /connect/mcp sits behind the same Caddy: without this, every client shares one rate-limit bucket.
+  assert.equal(mcp.environment.STANDALONE_HANDSHAKE_TRUSTED_PROXY, "172.30.0.3");
   assert.deepEqual(
     mcp.volumes.filter((volume) => volume.target === "/app/state"),
     [

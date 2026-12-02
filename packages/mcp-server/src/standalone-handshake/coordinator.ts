@@ -38,6 +38,7 @@ import {
   normalizeStandaloneClosure,
   normalizeStandaloneReadiness,
   normalizeStandaloneTerms,
+  standaloneAuthorityRecord,
   prepareStandaloneAuthority,
   standaloneCanonicalRecord,
 } from "./protocol.js";
@@ -401,6 +402,14 @@ export function createStandaloneCoordinator(options: {
       if (terms.identityPolicy.erc8004 === "required_fresh") throw new StandaloneAdmissionError("IDENTITY_FRESH_UNSUPPORTED");
       const split = splitNotify(args.readiness);
       const readiness = normalizeStandaloneReadiness(split.readiness, terms.identityPolicy.erc8004);
+      if (to !== undefined) {
+        // The mailbox shows the Initiator's fingerprint and applies the listener's allow and
+        // block lists to it, so the claimed key must be proven before anything is delivered.
+        // A recovery failure (e.g. RPC down) propagates as a retryable error, not a refusal.
+        const bytes = canonicalBytes(standaloneAuthorityRecord(readiness));
+        const recovered = await (recover ?? failMissing())({ bytes, signatureHex: readiness.authoritySignatureHex });
+        if (recovered.toLowerCase() !== String(readiness.sessionKeyAddress).toLowerCase()) throw new StandaloneAdmissionError("AUTHORITY_INVALID");
+      }
       const termsDigest = standaloneCanonicalRecord(terms).digest;
       const sessionId = randomUUID();
       const notify = split.webhookUrl === undefined ? undefined : notifier.register({ sessionId, role: "initiator", webhookUrl: split.webhookUrl });
@@ -747,6 +756,10 @@ export function createStandaloneCoordinator(options: {
       const settledStage = store.getSession(session.sessionId)?.stage;
       if (settledStage === "expired") throw new StandaloneAdmissionError("EXPIRED");
       if (settledStage === "stalled") throw new StandaloneAdmissionError("STALLED");
+      // Only an open channel can be closed or revoked: refuse before pinning or anchoring, or a
+      // closure record lands on the ledger for a channel that never opened and its pin blocks
+      // the counterparty's own close later.
+      if (settledStage !== "open") throw new StandaloneAdmissionError("NOT_OPEN");
       const outcome = name === "channel_close" ? "closed" : "revoked";
       // Peek-then-clear-late: the closure record is pinned in the store before anchoring and
       // cleared only after the store mutation succeeds, so the pin survives anchor failures
