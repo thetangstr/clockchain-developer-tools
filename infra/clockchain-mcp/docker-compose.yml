@@ -33,6 +33,8 @@ services:
       AGENT_HANDSHAKE_INVITES_PER_HOUR: "20"
       AGENT_HANDSHAKE_CALLS_PER_MINUTE: "120"
       AGENT_HANDSHAKE_TRUSTED_PROXY: "172.30.0.3"
+      # /connect/mcp (Standalone) is behind the same Caddy; without this every client is one rate-limit bucket.
+      STANDALONE_HANDSHAKE_TRUSTED_PROXY: "172.30.0.3"
       HANDSHAKE_ALLOW_DEGRADED: "${HANDSHAKE_ALLOW_DEGRADED}"
       EVM_RPC_URL: "${EVM_RPC_URL}"
       CLOCKCHAIN_API_KEY: "${CLOCKCHAIN_API_KEY}"
