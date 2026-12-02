@@ -53,6 +53,9 @@ const RETRYABLE_ERROR_NAMES = new Set([
   "RpcRequestError",
   "TimeoutError",
   "V2TransientCoordinatorError",
+  // The EVM RPC could not be asked (transport, HTTP or malformed answer); a wrong-chain RPC is not
+  // here on purpose: it needs an operator, so retrying would only loop.
+  "EvmRpcUnavailableError",
   // A tripped per-dependency breaker (e.g. the anchoring gateway briefly unavailable) is a bounded, transient
   // condition — surface HANDSHAKE_TEMPORARILY_UNAVAILABLE (retryable, session-deadline bounded) instead of a
   // fatal abort that pins the session. Pairs with the per-host breaker in packages/core/resilience.ts.

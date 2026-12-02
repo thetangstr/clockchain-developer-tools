@@ -7,7 +7,7 @@ import { ssrfOptionsFromEnv } from "@clockchain/keeper";
 import { handshakeStateDir } from "../handshake-core/durable-store.js";
 
 import { canonicalBytes } from "../handshake/protocol.js";
-import { recoverEip191Address, resolveOwnedAgentRegistration } from "../handshake/evm.js";
+import { EvmRpcUnavailableError, recoverEip191Address, resolveOwnedAgentRegistration, SEPOLIA_CHAIN_ID } from "../handshake/evm.js";
 
 import { evaluateStandaloneReadiness } from "./checklist.js";
 import { createHoldRegistry, standaloneRequestContext } from "./long-poll.js";
@@ -576,6 +576,8 @@ export function createStandaloneCoordinator(options: {
         recovered = (await (recover ?? failMissing())({ bytes: Buffer.from(payload.bytes, "utf8"), signatureHex })).toLowerCase();
       } catch (error) {
         if ((error as Error)?.name === "StandaloneCoordinatorError") throw error;
+        // An RPC outage is not a bad signature: retryable, and nothing is recorded.
+        if (error instanceof EvmRpcUnavailableError) throw new StandaloneTransientCoordinatorError();
       }
       if (recovered !== sessionKeyAddress.toLowerCase()) throw new StandaloneAdmissionError("SIGNATURE_INVALID");
       let claimed;
@@ -687,6 +689,8 @@ export function createStandaloneCoordinator(options: {
         recovered = (await (recover ?? failMissing())({ bytes: canonicalBytes(consentRecord), signatureHex })).toLowerCase();
       } catch (error) {
         if ((error as Error)?.name === "StandaloneCoordinatorError") throw error;
+        // An RPC outage is not a bad signature: retryable, and nothing is recorded.
+        if (error instanceof EvmRpcUnavailableError) throw new StandaloneTransientCoordinatorError();
         recovered = "";
       }
       if (recovered !== String(readiness.sessionKeyAddress).toLowerCase()) throw new StandaloneCoordinatorError();
@@ -1200,6 +1204,7 @@ export function createRuntimeStandaloneCoordinator(env: Record<string, string | 
         rpcUrl,
         registryAddress: identity.registryAddress,
         address: sessionKeyAddress,
+        expectedChainId: SEPOLIA_CHAIN_ID,
       });
       return registration !== null && registration.agentId === identity.agentId;
     },

@@ -7,7 +7,7 @@ import { generateRelayKeyPair, canonicalBytes, digestHex, signRelayEnvelope, ver
 import type { HandshakeKey, HandshakeRecord, HandshakeStateStore } from "../../handshake/state.js";
 import { createHandshakeStateStore, createIsolatedHandshakeStateStore } from "../../handshake/state.js";
 import { createHandshakeRelayClient, normalizeRelayBaseUrl } from "../../handshake/relay.js";
-import { readEvmBalance, recoverEip191Address, resolveOwnedAgentRegistration } from "../../handshake/evm.js";
+import { readEvmBalance, recoverEip191Address, resolveOwnedAgentRegistration, SEPOLIA_CHAIN_ID } from "../../handshake/evm.js";
 import { authorizeV2RoleAccess, readV2RoleAccessPayload, V2RoleAccessError, verifyV2RoleAccess, type V2AccessKey, type V2Role } from "./access.js";
 import type { ClaimPhase, V2AcceptanceHmacKey, V2InvitationClaim, V2InvitationMetadata } from "./invitation-store.js";
 import { createV2InvitationService, createV2InvitationStore, V2InvitationWindowUnavailableError } from "./invitation-store.js";
@@ -1910,14 +1910,14 @@ export function createRuntimeV2Coordinator(env: Record<string, string | undefine
     recoverEip191Address: ({ bytes, signatureHex }) => recoverEip191Address({ bytes, signatureHex, rpcUrl }),
     registrationFundingReady: async ({ address }) => {
       try {
-        return await readEvmBalance({ address, rpcUrl }) >= MIN_REGISTRATION_BALANCE_WEI;
+        return await readEvmBalance({ address, rpcUrl, expectedChainId: SEPOLIA_CHAIN_ID }) >= MIN_REGISTRATION_BALANCE_WEI;
       } catch {
         return false;
       }
     },
     resolveRegistration: async ({ address, fromBlock }) => {
       const found = await resolveOwnedAgentRegistration({
-        address, fromBlock, registryAddress: "0x8004a818bfb912233c491871b3d84c89a494bd9e", rpcUrl,
+        address, fromBlock, registryAddress: "0x8004a818bfb912233c491871b3d84c89a494bd9e", rpcUrl, expectedChainId: SEPOLIA_CHAIN_ID,
       });
       return found ? Object.freeze({
         agentId: found.agentId,

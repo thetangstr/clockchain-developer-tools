@@ -1,3 +1,4 @@
+import { EvmRpcUnavailableError } from "../handshake/evm.js";
 import { canonicalBytes } from "../handshake/protocol.js";
 
 import { standaloneAuthorityRecord, standaloneCanonicalRecord } from "./protocol.js";
@@ -60,7 +61,10 @@ export async function evaluateStandaloneReadiness(input: {
     let recovered = "";
     try {
       recovered = (await recoverAddress({ bytes, signatureHex: readiness.authoritySignatureHex })).toLowerCase();
-    } catch {
+    } catch (error) {
+      // Could not check is not failed: an RPC outage propagates (the caller rolls back and
+      // the call can be retried); only a signature that does not recover counts against the party.
+      if (error instanceof EvmRpcUnavailableError) throw error;
       recovered = "";
     }
     if (recovered !== String(readiness.sessionKeyAddress).toLowerCase()) {
