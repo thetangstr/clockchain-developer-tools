@@ -16,12 +16,49 @@ export interface ResolveOwnedAgentIdOptions {
   address: string;
   fetchImpl?: FetchLike;
   fromBlock?: string;
+  /** When set, the RPC's eth_chainId must equal this before anything is read. */
+  expectedChainId?: bigint;
 }
 
 export interface ReadEvmBalanceOptions {
   rpcUrl: string;
   address: string;
   fetchImpl?: FetchLike;
+  /** When set, the RPC's eth_chainId must equal this before anything is read. */
+  expectedChainId?: bigint;
+}
+
+/** The RPC could not be asked (transport, HTTP, malformed or error response): retry later, blame no one. */
+export class EvmRpcUnavailableError extends Error {
+  constructor(method: string, action: string, detail: string) {
+    super(`RPC ${method} failed to ${action}: ${detail}`);
+    this.name = "EvmRpcUnavailableError";
+  }
+}
+
+/**
+ * The RPC answers for another chain. The ERC-8004 registries sit at the same address on many
+ * chains, so without this check a misconfigured RPC would read a valid-looking registry.
+ */
+export class EvmWrongChainError extends Error {
+  constructor(expected: bigint, actual: bigint) {
+    super(`EVM RPC is on chain ${actual.toString()}, expected ${expected.toString()}; refusing to read identity or funding from it`);
+    this.name = "EvmWrongChainError";
+  }
+}
+
+// Confirmed (fetchImpl, rpcUrl) -> chain id. Only a match is kept, so a failed or wrong
+// answer is asked again next time.
+const confirmedChains = new WeakMap<FetchLike, Map<string, bigint>>();
+
+async function assertExpectedChain(rpcUrl: string, fetchImpl: FetchLike, expected: bigint | undefined): Promise<void> {
+  if (expected === undefined) return;
+  if (confirmedChains.get(fetchImpl)?.get(rpcUrl) === expected) return;
+  const actual = hexQuantity(await rpcString(rpcUrl, fetchImpl, "eth_chainId", [], "read the RPC chain id"));
+  if (actual !== expected) throw new EvmWrongChainError(expected, actual);
+  let byUrl = confirmedChains.get(fetchImpl);
+  if (byUrl === undefined) confirmedChains.set(fetchImpl, (byUrl = new Map()));
+  byUrl.set(rpcUrl, expected);
 }
 
 interface JsonRpcResponse {
@@ -42,6 +79,8 @@ interface TransferLog {
 const ECRECOVER_PRECOMPILE = "0x0000000000000000000000000000000000000001";
 const TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
 const OWNER_OF_SELECTOR = "0x6352211e";
+/** Ethereum Sepolia: the chain both handshakes pin their ERC-8004 registry to. */
+export const SEPOLIA_CHAIN_ID = 11155111n;
 const SEPOLIA_ERC8004_REGISTRY_ADDRESS = "0x8004a818bfb912233c491871b3d84c89a494bd9e";
 const SEPOLIA_ERC8004_REGISTRY_CREATION_BLOCK = 9_989_393n;
 const MAX_LOG_BLOCKS = 50_000n;
@@ -54,7 +93,7 @@ export async function recoverEip191Address(options: RecoverEip191AddressOptions)
   const fetchImpl = options.fetchImpl ?? globalFetch();
   const messageHex = bytesToHex(eip191Payload(options.bytes));
   const digest = await rpcString(options.rpcUrl, fetchImpl, "web3_sha3", [messageHex], "compute EIP-191 digest");
-  assertBytesHex(digest, 32, "web3_sha3 digest");
+  if (!isBytesHex(digest, 32)) throw new EvmRpcUnavailableError("web3_sha3", "compute EIP-191 digest", "expected a 32-byte digest");
 
   const data = "0x" + strip0x(digest) + word(signature.v) + signature.r + signature.s;
   const recovered = await rpcString(
@@ -75,6 +114,7 @@ export async function recoverEip191Address(options: RecoverEip191AddressOptions)
 export async function readEvmBalance(options: ReadEvmBalanceOptions): Promise<bigint> {
   const fetchImpl = options.fetchImpl ?? globalFetch();
   const address = normalizeAddress(options.address, "address");
+  await assertExpectedChain(options.rpcUrl, fetchImpl, options.expectedChainId);
   return hexQuantity(await rpcString(
     options.rpcUrl,
     fetchImpl,
@@ -88,6 +128,7 @@ export async function resolveOwnedAgentId(options: ResolveOwnedAgentIdOptions): 
   const fetchImpl = options.fetchImpl ?? globalFetch();
   const registryAddress = normalizeAddress(options.registryAddress, "registryAddress");
   const ownerAddress = normalizeAddress(options.address, "address");
+  await assertExpectedChain(options.rpcUrl, fetchImpl, options.expectedChainId);
   const latest = hexQuantity(await rpcString(
     options.rpcUrl,
     fetchImpl,
@@ -155,6 +196,7 @@ export async function resolveOwnedAgentRegistration(options: ResolveOwnedAgentId
   const fetchImpl = options.fetchImpl ?? globalFetch();
   const registryAddress = normalizeAddress(options.registryAddress, "registryAddress");
   const ownerAddress = normalizeAddress(options.address, "address");
+  await assertExpectedChain(options.rpcUrl, fetchImpl, options.expectedChainId);
   const latest = hexQuantity(await rpcString(options.rpcUrl, fetchImpl, "eth_blockNumber", [], "read the latest block before scanning ERC-721 transfers"));
   const earliest = resolveEarliestBlock(registryAddress, options.fromBlock);
   if (earliest > latest) return null;
@@ -225,7 +267,7 @@ async function rpcString(
 ): Promise<string> {
   const result = await rpc(rpcUrl, fetchImpl, method, params, action);
   if (typeof result !== "string") {
-    throw new Error(`RPC ${method} failed to ${action}: expected string result`);
+    throw new EvmRpcUnavailableError(method, action, "expected string result");
   }
   return result;
 }
@@ -239,7 +281,7 @@ async function rpcArray(
 ): Promise<unknown[]> {
   const result = await rpc(rpcUrl, fetchImpl, method, params, action);
   if (!Array.isArray(result)) {
-    throw new Error(`RPC ${method} failed to ${action}: expected array result`);
+    throw new EvmRpcUnavailableError(method, action, "expected array result");
   }
   return result;
 }
@@ -259,24 +301,32 @@ async function rpc(
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     });
   } catch (err) {
-    throw new Error(`RPC ${method} failed to ${action}: ${(err as Error).message}`);
+    throw new EvmRpcUnavailableError(method, action, (err as Error).message);
   }
 
-  const text = await response.text();
+  let text: string;
+  try {
+    text = await response.text();
+  } catch (err) {
+    throw new EvmRpcUnavailableError(method, action, (err as Error).message);
+  }
   if (!response.ok) {
-    throw new Error(`RPC ${method} failed to ${action}: HTTP ${response.status} ${text.slice(0, 300)}`);
+    throw new EvmRpcUnavailableError(method, action, `HTTP ${response.status} ${text.slice(0, 300)}`);
   }
 
   let body: unknown;
   try {
     body = JSON.parse(text) as unknown;
   } catch {
-    throw new Error(`RPC ${method} failed to ${action}: invalid JSON response`);
+    throw new EvmRpcUnavailableError(method, action, "invalid JSON response");
   }
 
   const envelope = validateJsonRpcEnvelope(body, method, action);
   if (envelope.error !== undefined) {
-    throw new Error(`RPC ${method} failed to ${action}: ${envelope.error.message}`);
+    // A revert is the contract's deterministic answer (e.g. ownerOf on a burned token), not an
+    // outage: classing it as unavailable would let anyone holding such a token force retries.
+    if (/revert/i.test(envelope.error.message)) throw new Error(`RPC ${method} failed to ${action}: ${envelope.error.message}`);
+    throw new EvmRpcUnavailableError(method, action, envelope.error.message);
   }
   return envelope.result;
 }
@@ -287,7 +337,7 @@ function validateJsonRpcEnvelope(
   action: string,
 ): { result?: unknown; error?: { code: number; message: string } } {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
-    throw new Error(`RPC ${method} failed to ${action}: invalid JSON-RPC response envelope`);
+    throw new EvmRpcUnavailableError(method, action, "invalid JSON-RPC response envelope");
   }
   const envelope = body as JsonRpcResponse;
   const hasResult = Object.prototype.hasOwnProperty.call(envelope, "result");
@@ -297,7 +347,7 @@ function validateJsonRpcEnvelope(
     || envelope.id !== 1
     || hasResult === hasError
   ) {
-    throw new Error(`RPC ${method} failed to ${action}: invalid JSON-RPC response envelope`);
+    throw new EvmRpcUnavailableError(method, action, "invalid JSON-RPC response envelope");
   }
   if (hasError) {
     if (
@@ -307,7 +357,7 @@ function validateJsonRpcEnvelope(
       || typeof (envelope.error as { code?: unknown }).code !== "number"
       || typeof (envelope.error as { message?: unknown }).message !== "string"
     ) {
-      throw new Error(`RPC ${method} failed to ${action}: invalid JSON-RPC response envelope`);
+      throw new EvmRpcUnavailableError(method, action, "invalid JSON-RPC response envelope");
     }
     return { error: envelope.error as { code: number; message: string } };
   }
