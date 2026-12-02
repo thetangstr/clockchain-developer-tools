@@ -201,3 +201,26 @@ test("Standalone consent: an RPC outage during recovery is retryable and changes
   const consent = await h.instance.invoke("consent_sign", { access: invite.initiatorAccess, signatureHex });
   assert.equal(consent.stage, "consent_pending");
 });
+
+// Standalone cannot enforce "fresh": the Initiator's identity is fixed when it invites, so
+// v2's rule (registered after the session opened) cannot hold for it. A policy that reads
+// as enforced but is not is worse than one that is refused, so new invites refuse it.
+const FRESH_POLICY = { erc8004: "required_fresh", chainId: "eip155:11155111", registryAddress: REGISTRY };
+
+test("Standalone invite refuses required_fresh with a clear reason", async () => {
+  const { harness } = await import("./helpers/standalone-harness.mjs");
+  const h = harness();
+  await assert.rejects(
+    () => h.invite({ identityPolicy: FRESH_POLICY }),
+    (error) => error?.name === "StandaloneAdmissionError" && error.reason === "IDENTITY_FRESH_UNSUPPORTED",
+  );
+});
+
+test("Standalone handshake_invite no longer advertises required_fresh", async () => {
+  const { STANDALONE_TOOL_DEFINITIONS } = await import("../dist/standalone-handshake/tools.js");
+  const { z } = await import("zod");
+  const invite = STANDALONE_TOOL_DEFINITIONS.find((tool) => tool.name === "handshake_invite");
+  const policy = z.object({ identityPolicy: invite.schema.identityPolicy });
+  assert.equal(policy.safeParse({ identityPolicy: FRESH_POLICY }).success, false);
+  assert.equal(policy.safeParse({ identityPolicy: { ...FRESH_POLICY, erc8004: "required_existing_or_fresh" } }).success, true);
+});

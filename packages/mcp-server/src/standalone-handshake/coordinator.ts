@@ -395,6 +395,10 @@ export function createStandaloneCoordinator(options: {
         toKey = args.toKey.toLowerCase();
       }
       const terms = normalizeStandaloneTerms({ reference: args.reference, purpose: args.purpose, channelLimits: args.channelLimits, identityPolicy: args.identityPolicy });
+      // "Fresh" cannot be enforced here: the Initiator's identity is fixed by this invite, so
+      // v2's rule (registered after the session opened) cannot hold for it. Refused rather than
+      // silently treated as required_existing_or_fresh. Stored sessions still restore.
+      if (terms.identityPolicy.erc8004 === "required_fresh") throw new StandaloneAdmissionError("IDENTITY_FRESH_UNSUPPORTED");
       const split = splitNotify(args.readiness);
       const readiness = normalizeStandaloneReadiness(split.readiness, terms.identityPolicy.erc8004);
       const termsDigest = standaloneCanonicalRecord(terms).digest;

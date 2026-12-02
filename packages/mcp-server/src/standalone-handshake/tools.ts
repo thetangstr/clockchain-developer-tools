@@ -39,7 +39,6 @@ export const STANDALONE_ROLE_SCOPED_TOOLS = Object.freeze(
 );
 
 const identityPolicy = z.discriminatedUnion("erc8004", [
-  z.object({ erc8004: z.literal("required_fresh"), chainId: z.literal(STANDALONE_CHAIN_ID), registryAddress: z.literal(STANDALONE_REGISTRY_ADDRESS) }).strict(),
   z.object({ erc8004: z.literal("required_existing_or_fresh"), chainId: z.literal(STANDALONE_CHAIN_ID), registryAddress: z.literal(STANDALONE_REGISTRY_ADDRESS) }).strict(),
   z.object({ erc8004: z.literal("not_required"), chainId: z.null(), registryAddress: z.null() }).strict(),
 ]);
