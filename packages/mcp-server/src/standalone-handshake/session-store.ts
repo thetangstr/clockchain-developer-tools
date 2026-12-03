@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, ftruncateSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, ftruncateSync, lstatSync, openSync, readdirSync, readSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { appendDurableLine, cleanStaleFiles, createDurableJsonFile, DurableStateError, type DurableJsonFile } from "../handshake-core/durable-store.js";
@@ -53,8 +53,8 @@ export const BODY_RETENTION_MS = 24 * 60 * 60_000;
 export const MAX_SESSION_FILE_BYTES = 8 * 1024 * 1024;
 // Bound on one session's message log. A send that would pass it is refused (STORAGE_FULL).
 export const MAX_MESSAGE_LOG_BYTES = 256 * 1024 * 1024;
-// Boot bounds: at most this many session files, and this many snapshot bytes, are restored
-// (newest first); anything beyond is logged and left on disk.
+// Boot budgets cover snapshot candidates (including their fallback copies) and message logs.
+// Prefer the most recently saved snapshots; unselected files stay on disk for recovery.
 export const MAX_RESTORE_SESSIONS = 20_000;
 export const MAX_RESTORE_BYTES = 1024 * 1024 * 1024;
 const SESSION_FILE_SCHEMA = "clockchain.standalone-handshake-session/v1";
@@ -108,6 +108,8 @@ export function createStandaloneSessionStore(options: {
    */
   stateDir?: string;
   coalesceMs?: number;
+  maxRestoreSessions?: number;
+  maxRestoreBytes?: number;
 } = {}) {
   const now = options.now ?? Date.now;
   // Housekeeping (TTL eviction, invitation expiry) is resource management, not a
@@ -194,31 +196,61 @@ export function createStandaloneSessionStore(options: {
   function loadMessageLog(sessionId: string): any[] {
     const path = messageLogPath(sessionId);
     if (path === undefined || !existsSync(path)) return [];
-    if ((statSync(path).mode & 0o077) !== 0) throw new DurableStateError(`${path} is readable by others`);
-    const raw = readFileSync(path);
-    const complete = raw.lastIndexOf(0x0a) + 1;
-    if (complete < raw.length) {
-      const fd = openSync(path, "r+");
-      try {
-        ftruncateSync(fd, complete);
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
-      }
-      console.error(JSON.stringify({ event: "handshake_state_log_truncated", sessionId, droppedBytes: raw.length - complete }));
-    }
+    const stat = lstatSync(path);
+    if (!stat.isFile() || (stat.mode & 0o077) !== 0 || stat.size > MAX_MESSAGE_LOG_BYTES) throw new DurableStateError(`${path} is not a bounded private message log`);
+    // A 16 KiB admitted body can expand sixfold when JSON escapes control characters.
+    // Reassemble bytes across chunks before decoding, including split UTF-8 characters.
+    const maxLineBytes = 128 * 1024;
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    let tail = Buffer.alloc(0);
+    let lineBytes = 0;
+    let consumed = 0;
+    let complete = 0;
+    let lineNumber = 0;
     const messages: any[] = [];
-    const lines = raw.subarray(0, complete).toString("utf8").split("\n");
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index];
-      if (line === "") continue;
-      try {
-        const message = JSON.parse(line);
-        if (typeof message?.seq !== "number" || message.seq !== messages.length + 1) throw new Error("out of sequence");
-        messages.push(Object.freeze(message));
-      } catch {
-        throw new DurableStateError(`${path} is corrupt at line ${index + 1}`);
+    const fd = openSync(path, "r");
+    try {
+      for (;;) {
+        const n = readSync(fd, chunk, 0, chunk.length, null);
+        if (n === 0) break;
+        let start = 0;
+        while (start < n) {
+          const newline = chunk.subarray(0, n).indexOf(0x0a, start);
+          const end = newline === -1 ? n : newline;
+          const part = chunk.subarray(start, end);
+          lineBytes += part.length;
+          if (lineBytes <= maxLineBytes && part.length > 0) tail = Buffer.concat([tail, part]);
+          if (newline === -1) break;
+          lineNumber++;
+          if (lineBytes > maxLineBytes) throw new DurableStateError(`${path} has an oversized record at line ${lineNumber}`);
+          if (lineBytes > 0) {
+            try {
+              const message = JSON.parse(tail.toString("utf8"));
+              if (message?.seq !== messages.length + 1) throw new Error("out of sequence");
+              messages.push(Object.freeze(message));
+            } catch {
+              throw new DurableStateError(`${path} is corrupt at line ${lineNumber}`);
+            }
+          }
+          complete = consumed + newline + 1;
+          lineBytes = 0;
+          tail = Buffer.alloc(0);
+          start = newline + 1;
+        }
+        consumed += n;
       }
+    } finally {
+      closeSync(fd);
+    }
+    if (complete < consumed) {
+      const repair = openSync(path, "r+");
+      try {
+        ftruncateSync(repair, complete);
+        fsyncSync(repair);
+      } finally {
+        closeSync(repair);
+      }
+      console.error(JSON.stringify({ event: "handshake_state_log_truncated", sessionId, droppedBytes: consumed - complete }));
     }
     return messages;
   }
@@ -495,14 +527,27 @@ export function createStandaloneSessionStore(options: {
         if (match) ids.add(match[1]);
       }
     }
+    const started = Date.now();
+    // Reserve the worst-case bytes before parsing: a bad main may fall back to its backup.
+    const candidates = [...ids].map(sessionId => {
+      const main = join(sessionDir, `${sessionId}.json`);
+      const current = lstatSync(main, { throwIfNoEntry: false });
+      const backup = lstatSync(`${main}.bak`, { throwIfNoEntry: false });
+      const log = lstatSync(join(sessionDir, `${sessionId}.messages.jsonl`), { throwIfNoEntry: false });
+      return { sessionId, modified: current?.mtimeMs ?? backup?.mtimeMs ?? 0, bytes: (current?.size ?? 0) + (backup?.size ?? 0) + (log?.size ?? 0) };
+    }).sort((a, b) => b.modified - a.modified || a.sessionId.localeCompare(b.sessionId));
     const records: any[] = [];
     const fromBackup = new Set<string>();
+    const countCap = options.maxRestoreSessions ?? MAX_RESTORE_SESSIONS;
+    const byteCap = options.maxRestoreBytes ?? MAX_RESTORE_BYTES;
+    let attempted = 0;
     let restoredBytes = 0;
-    const started = Date.now();
-    for (const sessionId of ids) {
+    for (const { sessionId, bytes } of candidates) {
+      if (attempted >= countCap) break;
+      if (bytes > byteCap - restoredBytes) continue;
+      attempted++;
+      restoredBytes += bytes;
       try {
-        const main = join(sessionDir, `${sessionId}.json`);
-        restoredBytes += existsSync(main) ? statSync(main).size : 0;
         const file = sessionFile(sessionId)!;
         const record = file.load();
         if (record !== undefined && record.sessionId === sessionId) records.push(record);
@@ -518,11 +563,10 @@ export function createStandaloneSessionStore(options: {
     // Oldest first, so the map's insertion order (used by terminal-retention eviction) is the
     // order the sessions were created in, whatever order the directory listed them.
     records.sort((a, b) => (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0));
-    const kept = records.slice(Math.max(0, records.length - MAX_RESTORE_SESSIONS));
-    if (kept.length < records.length || restoredBytes > MAX_RESTORE_BYTES) {
-      console.error(JSON.stringify({ event: "handshake_state_restore_bounded", sessions: records.length, kept: kept.length, bytes: restoredBytes }));
+    if (attempted < candidates.length) {
+      console.error(JSON.stringify({ event: "handshake_state_restore_bounded", sessions: candidates.length, attempted, kept: records.length, bytes: restoredBytes }));
     }
-    for (const record of kept) {
+    for (const record of records) {
       try {
         restoreSession(record, fromBackup.has(record.sessionId));
       } catch (error) {
@@ -575,6 +619,9 @@ export function createStandaloneSessionStore(options: {
     },
 
     createSession(input: { sessionId: string; terms: any; termsDigest: string; initiatorReadiness: any }): void {
+      if (sessions.has(input.sessionId) || (sessionDir !== undefined && [".json", ".json.bak", ".messages.jsonl"].some(suffix => existsSync(join(sessionDir, input.sessionId + suffix))))) {
+        throw new DurableStateError("A session with this identifier already exists");
+      }
       const createdAtMs = housekeepingNow();
       const session = {
         sessionId: input.sessionId,

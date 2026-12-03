@@ -265,9 +265,11 @@ for Shadow, which needs more care.
 **Restore.** Stop `mcp`, extract into the volume keeping ownership and modes (`tar xzpf`), start
 `mcp`. Files readable by group/other are refused.
 
-**Boot.** Sessions are restored oldest first, bounded (20,000 sessions / 1 GiB, logged as
-`handshake_state_restore_bounded` if exceeded), and `handshake_state_restored` logs the count and
-time. Leftover `*.tmp` files are removed and `*.corrupt-*` copies older than 7 days are deleted. A
+**Boot.** Standalone selects the most recently saved snapshots within 20,000 candidates and
+a 1 GiB read budget covering snapshots, their backups, and message logs. It restores the selected
+sessions in creation order. `handshake_state_restore_bounded` reports a skipped candidate.
+Skipped state stays on disk and can be recovered on a later boot. `handshake_state_restored`
+reports the restored session count and elapsed time. Leftover `*.tmp` files are removed and `*.corrupt-*` copies older than 7 days are deleted. A
 readiness check interrupted by the restart is rolled back and its invitation returned. Deadlines are
 judged on consensus time only: until the consensus clock syncs after boot, no session is ended by a
 clock and open-channel calls answer a retryable `HANDSHAKE_TEMPORARILY_UNAVAILABLE`.

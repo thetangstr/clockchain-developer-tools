@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -14,7 +14,7 @@ import { getAddress } from "viem";
 
 import { createStandaloneCoordinator, StandaloneTransientCoordinatorError } from "../dist/standalone-handshake/coordinator.js";
 import { createStandaloneHttpHandler } from "../dist/standalone-handshake/public-server.js";
-import { BODY_RETENTION_MS } from "../dist/standalone-handshake/session-store.js";
+import { BODY_RETENTION_MS, createStandaloneSessionStore } from "../dist/standalone-handshake/session-store.js";
 import { validTerms } from "./helpers/standalone-fixtures.mjs";
 import { fakeLedger, newSessionKey, recoverLocally, verifyAndSign } from "./helpers/standalone-signer.mjs";
 
@@ -520,3 +520,43 @@ for (const outcome of ["closed", "revoked", "expired", "stalled"]) {
     assert.equal(w.ledger.entries.size, recorded);
   });
 }
+
+test("boot selects recent state within the count and byte budgets before reading session data", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const w = world();
+  const { call } = await w.boot();
+  const ids = [];
+  for (let i = 0; i < 3; i++) {
+    const invite = await call("handshake_invite", { ...validTerms(), readiness: await w.readiness(call, "initiator") });
+    ids.push(invite.sessionId);
+  }
+  await w.stop();
+  const dir = join(w.dir, "sessions");
+  const snapshot = id => join(dir, id + ".json");
+  // Make the oldest session unreadable. A parse would quarantine it.
+  writeFileSync(snapshot(ids[0]), "invalid snapshot");
+  const log = join(dir, ids[2] + ".messages.jsonl");
+  writeFileSync(log, '\n'.repeat(16_384), { mode: 0o600 });
+  ids.forEach((id, n) => utimesSync(snapshot(id), 100 + n, 100 + n));
+  const byCount = createStandaloneSessionStore({ stateDir: w.dir, maxRestoreSessions: 2 });
+  try {
+    assert.deepEqual(new Set(byCount.sessionIds()), new Set(ids.slice(1)));
+    assert.equal(readdirSync(dir).some(name => name.includes(".corrupt-")), false);
+  } finally { byCount.discard(); }
+
+  // The newest transcript exceeds this boot's total budget even though the snapshot fits.
+  const bytes = statSync(snapshot(ids[1])).size + (readdirSync(dir).includes(ids[1] + ".json.bak") ? statSync(snapshot(ids[1]) + ".bak").size : 0);
+  const byBytes = createStandaloneSessionStore({ stateDir: w.dir, maxRestoreBytes: bytes });
+  try {
+    assert.deepEqual(byBytes.sessionIds(), [ids[1]]);
+    const skipped = readFileSync(snapshot(ids[2]));
+    assert.throws(() => byBytes.createSession({ sessionId: ids[2], terms: validTerms(), termsDigest: "0".repeat(64), initiatorReadiness: {} }), /already exists/);
+    assert.deepEqual(readFileSync(snapshot(ids[2])), skipped);
+    assert.equal(statSync(log).size, 16_384);
+    assert.equal(readdirSync(dir).some(name => name.includes(".corrupt-")), false);
+  } finally { byBytes.discard(); }
+  const recovered = createStandaloneSessionStore({ stateDir: w.dir });
+  try {
+    assert.ok(recovered.sessionIds().includes(ids[2]), "a later boot can restore the skipped session");
+  } finally { recovered.discard(); }
+});
