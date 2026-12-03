@@ -196,10 +196,11 @@ git fetch -q origin main
 git merge-base --is-ancestor "$SHA" origin/main || { echo "$SHA is not on origin/main — merge it first." >&2; exit 1; }
 # The box fetches from the public mirror (its `origin`), not from this repo's origin: the SHA must be
 # the mirror's main or an ancestor of it, or the box-side checkout fails.
-MIRROR_MAIN=$(git ls-remote "$MIRROR_URL" refs/heads/main 2>/dev/null | cut -f1 || true)
+# GIT_TERMINAL_PROMPT=0: never hang on a credential prompt (a public mirror needs none).
+MIRROR_MAIN=$(GIT_TERMINAL_PROMPT=0 git ls-remote "$MIRROR_URL" refs/heads/main 2>/dev/null | cut -f1 || true)
 [[ "$MIRROR_MAIN" =~ ^[0-9a-f]{40}$ ]] || { echo "cannot read main of the box's mirror $MIRROR_URL — nothing was sent to the box." >&2; exit 1; }
 if [[ "$MIRROR_MAIN" != "$SHA" ]]; then
-  git cat-file -e "$MIRROR_MAIN^{commit}" 2>/dev/null || git fetch -q "$MIRROR_URL" main ||
+  git cat-file -e "$MIRROR_MAIN^{commit}" 2>/dev/null || GIT_TERMINAL_PROMPT=0 git fetch -q "$MIRROR_URL" main ||
     { echo "cannot fetch main of the box's mirror $MIRROR_URL — nothing was sent to the box." >&2; exit 1; }
   git merge-base --is-ancestor "$SHA" "$MIRROR_MAIN" || {
     echo "$SHA is not on the box's mirror: $MIRROR_URL main is ${MIRROR_MAIN:0:12}. The box fetches only from the mirror; fast-forward push it first (git push $MIRROR_URL $SHA:refs/heads/main). Nothing was sent to the box." >&2

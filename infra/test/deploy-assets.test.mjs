@@ -2290,14 +2290,16 @@ case "$*" in
   *) echo "unexpected aws: $*" >&2; exit 65 ;;
 esac
 `);
-  await writeExecutable(path.join(bin, "git"), `#!/usr/bin/env bash\n${logLine}\n[[ "$1" == "log" ]] && echo "abc1234 subject"\n[[ "$1" == "ls-remote" ]] && printf '%s\\trefs/heads/main\\n' "${testSha}"\nexit 0\n`);
+  await writeExecutable(path.join(bin, "git"), `#!/usr/bin/env bash\n${logLine}\n[[ "$1" == "log" ]] && echo "abc1234 subject"\n[[ "$1" == "ls-remote" ]] && { echo "ls-remote GIT_TERMINAL_PROMPT=\${GIT_TERMINAL_PROMPT:-unset}" >> "$CMD_LOG"; printf '%s\\trefs/heads/main\\n' "${testSha}"; }\nexit 0\n`);
   await writeExecutable(path.join(bin, "sleep"), `#!/usr/bin/env bash\nexit 0\n`);
   await writeExecutable(path.join(bin, "curl"), `#!/usr/bin/env bash\n${logLine}\necho 200\n`);
   try {
+    // The caller's own GIT_TERMINAL_PROMPT is dropped, so only the script can set it.
+    const { GIT_TERMINAL_PROMPT: _inherited, ...parentEnv } = process.env;
     const r = await run("bash", [deployBoxScript, testSha, "--yes"], {
       cwd: repoRoot,
       env: {
-        ...process.env,
+        ...parentEnv,
         PATH: `${bin}:${process.env.PATH}`,
         CMD_LOG: log,
         FAKE_STATUS: status,
@@ -2351,6 +2353,8 @@ test("deploy-box.sh proceeds to the canaries when the remote run succeeds", asyn
   const r = await runDeployBoxAgainstSsmResult({ status: "Success", responseCode: 0, stdout: "box: up\n" });
   // The stub curl answers 200 everywhere, so the /mcp 401 canary is what stops it: it did reach the canaries.
   assert.ok(r.calls.some((c) => c.startsWith("curl")), "canaries ran");
+  // The mirror check can never hang on a credential prompt.
+  assert.ok(r.calls.includes("ls-remote GIT_TERMINAL_PROMPT=0"), r.calls.join("\n"));
   assert.doesNotMatch(r.stderr, /REFUSED|deploy FAILED/);
   assert.match(r.stdout, /box: up/);
 });
