@@ -409,16 +409,14 @@ export function createStandaloneCoordinator(options: {
     return deadline !== undefined && now() >= deadline.atMs;
   }
 
-  // A pinned closure holds the session's clock (session-store). Once the deadline it holds has
-  // passed, no new closure write starts: a pin whose record already reached the ledger
-  // completes (and wins), any other pin is dropped and the clock ends the session.
+  // A pinned closure holds the session's clock for good (session-store): it was dated before
+  // any deadline, so it stays truthful however late it lands, and admission stopped when it
+  // was pinned, so the clock never ends the session instead (no stall of a party that was
+  // barred from sending). Once a deadline has passed, whoever calls retries it: the same
+  // record, the same digest. A failure keeps the pin.
   async function settleDuePin(sessionId: string): Promise<Record<string, unknown> | undefined> {
     if (!pinDue(sessionId)) return undefined;
-    const pinned = store.pendingClosure(sessionId)!;
-    if (await closureLanded(sessionId, pinned)) return commitClosure(sessionId, pinned);
-    store.clearPendingClosure(sessionId);
-    store.getSession(sessionId);
-    return undefined;
+    return commitClosure(sessionId, store.pendingClosure(sessionId)!);
   }
 
   async function dispatch(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {

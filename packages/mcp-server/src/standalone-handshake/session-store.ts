@@ -349,8 +349,11 @@ export function createStandaloneSessionStore(options: {
   }
 
   function expireIfDueInner(session: any): void {
-    const deadline = nextDeadline(session);
+    let deadline = nextDeadline(session);
     if (deadline === undefined) return;
+    // A full channel refuses every send (CHANNEL_FULL), so a missed turn is never the stall of
+    // the party whose turn it is: only expiry ends it.
+    if (deadline.outcome === "stalled" && session.stage === "open" && session.messages.length >= maxMessagesPerSession) deadline = { atMs: session.expiresAtMs, outcome: "expired" };
     // Ending a session is a protocol judgment: it is made on protocol (consensus) time only,
     // never on the wall-clock fallback. After a restart the consensus clock is briefly
     // unsynced; a drift between it and the wall clock must not end a restored session.
@@ -362,10 +365,10 @@ export function createStandaloneSessionStore(options: {
       return;
     }
     if (current < deadline.atMs) return;
-    // A closure pinned before the deadline holds the clock: the session completes as
-    // closed/revoked if that closure reaches the ledger, and never also stalls or expires (one
-    // closure anchor only). The coordinator drops the pin once it knows the closure never
-    // landed (settleDuePin), and the clock then ends the session here.
+    // A closure pinned before the deadline holds the clock for good: admission stopped when it
+    // was pinned (so no party can be blamed for a missed turn), and the session completes as
+    // closed/revoked when that closure reaches the ledger, never also stalling or expiring (one
+    // closure anchor only). The coordinator keeps retrying it (settleDuePin).
     if ((deadline.outcome === "stalled" || deadline.outcome === "expired") && pendingClosures.has(session.sessionId)) return;
     const fromStage = session.stage;
     if (deadline.outcome === "abandoned" && !ABANDONABLE_STAGES.has(fromStage)) return;

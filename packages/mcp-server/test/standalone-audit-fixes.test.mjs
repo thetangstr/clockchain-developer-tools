@@ -182,7 +182,7 @@ test("a close still being anchored when the channel expires wins: the ledger and
   assert.equal((await h.instance.invoke("handshake_status", { access: a })).stage, "closed");
 });
 
-test("a close that never reached the ledger before expiry gives way to expiry, and is not written later", async () => {
+test("a close that failed before expiry is retried after it and wins: the clock never ends a session with a pending closure", async () => {
   const h = harness();
   const { a, b, sessionId, expiresAtMs } = await keptAliveToExpiry(h);
   const log = h.ledger.log;
@@ -193,14 +193,15 @@ test("a close that never reached the ledger before expiry gives way to expiry, a
   };
   h.setNow(expiresAtMs - 1);
   await assert.rejects(h.instance.invoke("channel_close", { access: a }), /ledger down/);
+  h.setNow(expiresAtMs + 5 * MIN);
+  assert.equal((await h.next(b)).reason, "CLOSURE_PENDING", "still pending while the ledger is down");
   broken = false;
-  h.setNow(expiresAtMs);
   const ended = await h.next(b);
-  assert.equal(ended.action, "expired");
-  assert.ok(ended.terminal.anchors.some((anchor) => anchor.kind === "expiry-closure"));
-  assert.equal(await refusal(h.instance.invoke("channel_close", { access: a })), "EXPIRED");
-  assert.equal(underReference(h, `standalone-handshake-v1:${sessionId}:closure`).length, 0);
-  assert.equal(underReference(h, `standalone-handshake-v1:${sessionId}:closure-expired`).length, 1);
+  assert.equal(ended.action, "closed");
+  const [closure] = underReference(h, `standalone-handshake-v1:${sessionId}:closure`);
+  assert.equal(closure.assetHash, ended.terminal.anchors.find((anchor) => anchor.kind === "closure").digest);
+  assert.equal(underReference(h, `standalone-handshake-v1:${sessionId}:closure-expired`).length, 0);
+  assert.equal((await h.instance.invoke("handshake_status", { access: a })).stage, "closed");
 });
 
 test("a close whose record reached the ledger though the call failed wins over expiry", async () => {
@@ -357,4 +358,32 @@ test("a ledger read failure while a pending closure is due is a CLOSURE_PENDING 
     assert.equal(step.reason, "CLOSURE_PENDING");
     assert.equal(typeof step.retryAfterMs, "number");
   }
+});
+
+// ---- a pending closure never gives way to the clock ----------------------------------------------
+
+test("a pending close is retried past the reply deadline, never turned into a stall of the barred party", async () => {
+  const h = harness();
+  const { a, b } = await openedSession(h);
+  const status = await h.instance.invoke("handshake_status", { access: a });
+  const openedAtMs = Number(status.openedAtMs);
+  h.setNow(openedAtMs + MIN);
+  await h.instance.invoke("channel_send", { access: a, kind: "question", body: "Tuesday?" }); // the responder owes a reply
+  const outage = closureOutage(h);
+  await assert.rejects(h.instance.invoke("channel_close", { access: a }), /ledger down/);
+  assert.equal(await send(h, b, "Yes"), "NOT_OPEN", "the responder is barred from replying");
+  // The reply deadline passes while the ledger is still down: no stall, the close stays pending.
+  h.setNow(openedAtMs + 30 * MIN);
+  const waiting = await h.next(b);
+  assert.equal(waiting.action, "wait");
+  assert.equal(waiting.reason, "CLOSURE_PENDING");
+  assert.equal(underReference(h, `standalone-handshake-v1:${status.sessionId}:closure-stalled`).length, 0);
+  // Once the ledger works, the pinned close (dated before the deadline) lands and ends it.
+  outage.down = false;
+  const ended = await h.next(b);
+  assert.equal(ended.action, "closed");
+  assert.equal(ended.terminal.reason !== undefined, true);
+  const [closure] = underReference(h, `standalone-handshake-v1:${status.sessionId}:closure`);
+  assert.equal(closure.assetHash, ended.terminal.anchors.find((anchor) => anchor.kind === "closure").digest);
+  assert.equal(underReference(h, `standalone-handshake-v1:${status.sessionId}:closure-stalled`).length, 0);
 });

@@ -308,3 +308,19 @@ test("resetToInvited rolls back only a pre-checklist readiness_pending session",
   assert.throws(() => store.resetToInvited(SESSION), StandaloneIllegalTransitionError);
   assert.equal(store.getSession(SESSION).stage, "ready_failed");
 });
+
+test("a full channel never stalls the party it refuses: it ends by expiry", () => {
+  let nowMs = 1_750_000_000_000;
+  const store = createStandaloneSessionStore({ now: () => nowMs, maxMessagesPerSession: 2 });
+  store.createSession({ sessionId: SESSION, terms: { ...validTerms() }, termsDigest: "a".repeat(64), initiatorReadiness: validReadiness() });
+  toOpen({ store });
+  store.admitMessage(SESSION, "initiator", "question", "one");
+  store.admitMessage(SESSION, "responder", "question", "two");
+  try { store.admitMessage(SESSION, "initiator", "question", "three"); assert.fail("expected throw"); }
+  catch (e) { assert.equal(e instanceof StandaloneAdmissionError && e.reason, "CHANNEL_FULL"); }
+  // The initiator's reply deadline passes: it was refused, so it is not stalled.
+  nowMs = 1_750_000_000_000 + 30 * 60_000;
+  assert.equal(store.getSession(SESSION).stage, "open");
+  nowMs = 1_750_003_600_000;
+  assert.equal(store.getSession(SESSION).stage, "expired");
+});
