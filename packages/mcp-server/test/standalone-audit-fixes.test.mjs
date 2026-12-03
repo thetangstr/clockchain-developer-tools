@@ -472,7 +472,8 @@ test("a revoke replaces a pending close whose write was never attempted", async 
 
 test("expiry is anchored from handshake_status, channel_status and handshake_timeline too, best-effort", async () => {
   for (const tool of ["handshake_status", "channel_status", "handshake_timeline"]) {
-    const h = harness();
+    let wall = 0;
+    const h = harness({ coordinator: { waitClock: () => wall } });
     const { a, sessionId, expiresAtMs } = await keptAliveToExpiry(h);
     const reference = `standalone-handshake-v1:${sessionId}:closure-expired`;
     const log = h.ledger.log;
@@ -486,6 +487,7 @@ test("expiry is anchored from handshake_status, channel_status and handshake_tim
     assert.equal((await h.instance.invoke(tool, { access: a })).stage, "expired", tool);
     assert.equal(underReference(h, reference).length, 0);
     down = false;
+    wall += 31_000; // past the read paths' backoff after a failed attempt
     const read = await h.instance.invoke(tool, { access: a });
     assert.equal(read.stage, "expired", tool);
     assert.equal(underReference(h, reference).length, 1, `${tool} anchors the expiry`);
@@ -603,4 +605,28 @@ test("a pending closure that fails deterministically is refused truthfully and l
   assert.equal(lines.length, 4, "logged every time it is retried");
   assert.equal(lines.at(-1).pastExpiry, true);
   assert.equal((await h.instance.invoke("handshake_status", { access: a })).stage, "open", "no conflicting record is written to end it");
+});
+
+test("the read paths never wait long on the ledger, and back off after a failure", async () => {
+  let wall = 0;
+  const h = harness({ coordinator: { waitClock: () => wall } });
+  const { a, expiresAtMs } = await keptAliveToExpiry(h);
+  h.setNow(expiresAtMs + MIN);
+  let searches = 0;
+  const searchAsset = h.ledger.searchAsset;
+  h.ledger.searchAsset = async () => {
+    searches += 1;
+    throw new Error("ledger down");
+  };
+  for (let i = 0; i < 20; i += 1) {
+    for (const tool of ["handshake_status", "channel_status", "handshake_timeline"]) assert.equal((await h.instance.invoke(tool, { access: a })).stage, "expired");
+  }
+  assert.equal(searches, 1, "one ledger attempt, then a backoff");
+  wall += 31_000;
+  // A hung ledger: the read answers within about a second, with the terminal stage.
+  h.ledger.searchAsset = () => new Promise(() => {});
+  const started = Date.now();
+  assert.equal((await h.instance.invoke("handshake_status", { access: a })).stage, "expired");
+  assert.ok(Date.now() - started < 1_500, `answered in ${Date.now() - started} ms`);
+  h.ledger.searchAsset = searchAsset;
 });

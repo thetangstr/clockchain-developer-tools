@@ -44,6 +44,11 @@ import {
 } from "./protocol.js";
 import { READINESS_MAX_ATTEMPTS, createStandaloneSessionStore, StandaloneAdmissionError } from "./session-store.js";
 
+// The read paths' bounded, best-effort anchoring of a clock closure (anchorClockEndingQuietly).
+const READ_ANCHOR_WAIT_MS = 1_000;
+const READ_ANCHOR_BACKOFF_MS = 30_000;
+const READ_ANCHOR_BACKOFF_ENTRIES = 10_000;
+
 export class StandaloneCoordinatorError extends Error {
   constructor(message = "Standalone handshake coordinator refused.") {
     super(message);
@@ -206,6 +211,9 @@ export function createStandaloneCoordinator(options: {
   // Sessions whose pinned closure failed deterministically (e.g. a different record already
   // under its reference): retried on every handshake_next and refused truthfully, never a wait.
   const unrecordableClosures = new Set<string>();
+  // Read paths that failed to anchor a clock closure wait this long (waitClock) before the next
+  // read tries the ledger again; handshake_next is not throttled.
+  const clockAnchorRetryAt = new Map<string, number>();
   // Facilitation time never fails a call: it falls back to the wall clock like housekeeping.
   const softNow = () => {
     try {
@@ -341,13 +349,26 @@ export function createStandaloneCoordinator(options: {
   }
 
   // The read paths (handshake_status, channel_status, handshake_timeline) anchor the clock's
-  // closure too, so an ended session is reported the same wherever it is inspected. Best-effort:
-  // if the ledger is down the read still answers with the terminal stage, and the anchor is
-  // retried on the next read or handshake_next.
+  // closure too, so an ended session is reported the same wherever it is inspected. Best-effort
+  // and bounded: a read waits at most READ_ANCHOR_WAIT_MS (the anchor finishes in the
+  // background), and after a failure reads leave the ledger alone for READ_ANCHOR_BACKOFF_MS.
+  // handshake_next, which anchors before reporting the end, retries regardless.
   async function anchorClockEndingQuietly(sessionId: string): Promise<void> {
     const session = store.getSession(sessionId);
-    if (session === undefined) return;
-    await (session.stage === "expired" ? anchorExpiry(session) : anchorStall(session)).catch(() => undefined);
+    if (session === undefined || (session.stage !== "expired" && session.stage !== "stalled")) return;
+    const retryAt = clockAnchorRetryAt.get(sessionId);
+    if (retryAt !== undefined && waitClock() < retryAt) return;
+    const anchoring = (session.stage === "expired" ? anchorExpiry(session) : anchorStall(session)).then(
+      () => { clockAnchorRetryAt.delete(sessionId); },
+      () => {
+        clockAnchorRetryAt.delete(sessionId);
+        clockAnchorRetryAt.set(sessionId, waitClock() + READ_ANCHOR_BACKOFF_MS);
+        if (clockAnchorRetryAt.size > READ_ANCHOR_BACKOFF_ENTRIES) clockAnchorRetryAt.delete(clockAnchorRetryAt.keys().next().value as string);
+      },
+    );
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([anchoring, new Promise<void>((resolve) => { timer = setTimeout(resolve, READ_ANCHOR_WAIT_MS); timer.unref(); })]);
+    clearTimeout(timer);
   }
 
   // closedAtMs is the deadline itself, so every retry anchors the byte-identical record. Each
