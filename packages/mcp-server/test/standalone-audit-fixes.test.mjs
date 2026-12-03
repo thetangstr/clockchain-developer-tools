@@ -224,3 +224,78 @@ test("a close whose record reached the ledger though the call failed wins over e
   assert.equal(underReference(h, `standalone-handshake-v1:${sessionId}:closure`).length, 1);
   assert.equal(underReference(h, `standalone-handshake-v1:${sessionId}:closure-expired`).length, 0);
 });
+
+// ---- revocation is immediate and cannot be blocked by a pending close --------------------------
+
+// The harness ledger, made to fail every write under :closure while `down` is set.
+function closureOutage(h) {
+  const log = h.ledger.log;
+  const outage = { down: true };
+  h.ledger.log = async (entry) => {
+    if (outage.down && entry.assetReferenceId.endsWith(":closure")) throw new Error("ledger down");
+    return log(entry);
+  };
+  return outage;
+}
+
+const send = (h, access, body = "still here") => refusal(h.instance.invoke("channel_send", { access, kind: "question", body }));
+
+test("a pending close stops admission at once, and the other party's revoke replaces it", async () => {
+  const h = harness();
+  const { a, b } = await openedSession(h);
+  const sessionId = (await h.instance.invoke("handshake_status", { access: a })).sessionId;
+  const outage = closureOutage(h);
+
+  await assert.rejects(h.instance.invoke("channel_close", { access: a }), /ledger down/);
+  assert.equal(await send(h, a), "NOT_OPEN", "the closer cannot send once its close is pending");
+  assert.equal(await send(h, b), "NOT_OPEN");
+
+  // The revoke is not blocked by the close (no CLOSURE_PENDING); while the ledger is down it
+  // fails like any write, and admission is already the revocation's.
+  await assert.rejects(h.instance.invoke("channel_revoke", { access: b }), /ledger down/);
+  assert.equal(await send(h, a), "REVOKED");
+  assert.equal(await send(h, b), "REVOKED");
+  // The closer cannot take it back to a close.
+  assert.equal(await refusal(h.instance.invoke("channel_close", { access: a })), "CLOSURE_PENDING");
+
+  outage.down = false;
+  const revoked = await h.instance.invoke("channel_revoke", { access: b });
+  assert.equal(revoked.outcome, "revoked");
+  assert.equal(revoked.byRole, "responder");
+  assert.equal((await h.instance.invoke("handshake_status", { access: a })).stage, "revoked");
+  const closures = [...h.ledger.entries.values()].filter((entry) => entry.assetReferenceId === `standalone-handshake-v1:${sessionId}:closure`);
+  assert.deepEqual(closures.map((entry) => entry.assetHash), [revoked.closureAnchor.digest]);
+  assert.equal(await send(h, a), "REVOKED");
+  assert.equal((await h.next(a)).terminal.reason, "REVOKED_BY_RESPONDER");
+});
+
+test("a pending revoke stops admission at once for both parties", async () => {
+  const h = harness();
+  const { a, b } = await openedSession(h);
+  const outage = closureOutage(h);
+  await assert.rejects(h.instance.invoke("channel_revoke", { access: a }), /ledger down/);
+  assert.equal(await send(h, a), "REVOKED");
+  assert.equal(await send(h, b), "REVOKED");
+  outage.down = false;
+  assert.equal((await h.instance.invoke("channel_revoke", { access: a })).outcome, "revoked");
+});
+
+test("a revoke over a failed close whose record did reach the ledger completes that close instead", async () => {
+  const h = harness();
+  const { a, b } = await openedSession(h);
+  const sessionId = (await h.instance.invoke("handshake_status", { access: a })).sessionId;
+  const getLedgerEntry = h.ledger.getLedgerEntry;
+  let failOnce = true;
+  h.ledger.getLedgerEntry = async (ledgerId) => {
+    if (failOnce && h.ledger.entries.get(ledgerId)?.assetReferenceId.endsWith(":closure")) {
+      failOnce = false;
+      throw new Error("read timed out");
+    }
+    return getLedgerEntry(ledgerId);
+  };
+  await assert.rejects(h.instance.invoke("channel_close", { access: a }), /read timed out/);
+  // The close is on the ledger: it stands, and the revoke has nothing left to end.
+  assert.equal(await refusal(h.instance.invoke("channel_revoke", { access: b })), "NOT_OPEN");
+  assert.equal((await h.instance.invoke("handshake_status", { access: a })).stage, "closed");
+  assert.equal([...h.ledger.entries.values()].filter((entry) => entry.assetReferenceId === `standalone-handshake-v1:${sessionId}:closure`).length, 1);
+});

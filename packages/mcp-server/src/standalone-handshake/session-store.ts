@@ -872,6 +872,10 @@ export function createStandaloneSessionStore(options: {
       if (!ROLES.includes(role)) throw new StandaloneAdmissionError("UNKNOWN_PARTY");
       if (session.stage === "expired") throw new StandaloneAdmissionError("EXPIRED");
       if (session.stage === "revoked") throw new StandaloneAdmissionError("REVOKED");
+      // A pending closure ends admission at once, before its anchor lands: revocation is
+      // immediate, and a party that asked to close cannot keep sending while it is anchored.
+      const pending = pendingClosures.get(sessionId);
+      if (pending !== undefined) throw new StandaloneAdmissionError(pending.outcome === "revoked" ? "REVOKED" : "NOT_OPEN");
       if (session.stage !== "open") throw new StandaloneAdmissionError("NOT_OPEN");
       if (!session.terms.channelLimits.messageKinds.includes(kind)) throw new StandaloneAdmissionError("SCOPE_VIOLATION");
       if (typeof body !== "string" || body.length === 0) throw new StandaloneAdmissionError("MALFORMED");
@@ -1074,10 +1078,12 @@ export function createStandaloneSessionStore(options: {
     setPendingClosure(sessionId: string, record: Readonly<Record<string, any>>): void {
       const session = requireSession(sessionId);
       const existing = pendingClosures.get(sessionId);
-      // A pin is only replaced by the same outcome+role (an idempotent retry). A different
-      // outcome or role while a pin exists refuses rather than silently re-dating — and
-      // re-anchoring — a different record under the same closure reference.
-      if (existing !== undefined && (existing.outcome !== record.outcome || existing.byRole !== record.byRole)) {
+      // A pin is only replaced by the same outcome+role (an idempotent retry), or by a revoke
+      // over a close (revocation wins over a close that has not reached the ledger; the
+      // coordinator checks that it has not). Anything else while a pin exists refuses rather
+      // than silently re-dating — and re-anchoring — a different record under the same reference.
+      const revokesClose = existing?.outcome === "closed" && record.outcome === "revoked";
+      if (existing !== undefined && !revokesClose && (existing.outcome !== record.outcome || existing.byRole !== record.byRole)) {
         throw new StandaloneAdmissionError("CLOSURE_PENDING");
       }
       pendingClosures.set(sessionId, record);

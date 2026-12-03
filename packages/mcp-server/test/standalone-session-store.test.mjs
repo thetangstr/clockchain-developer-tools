@@ -188,7 +188,7 @@ test("terminal sessions beyond the retention cap are evicted oldest-first and ac
   assert.deepEqual(store.sessionIds(), ["a3", "a4", "a6", "a7", "a8", "a9"]);
 });
 
-test("pending-closure pins: like-for-like is accepted, a different outcome or role refuses with CLOSURE_PENDING", () => {
+test("pending-closure pins: like-for-like is accepted, a revoke replaces a close, anything else refuses with CLOSURE_PENDING", () => {
   const { store } = storeWithSession();
   const record = Object.freeze({ outcome: "closed", byRole: "initiator", closedAtMs: "1750000000000" });
   store.setPendingClosure(SESSION, record);
@@ -196,15 +196,21 @@ test("pending-closure pins: like-for-like is accepted, a different outcome or ro
   // Identical outcome+role: accepted (an idempotent retry).
   store.setPendingClosure(SESSION, { outcome: "closed", byRole: "initiator", closedAtMs: "1750000000000" });
   assert.deepEqual(store.pendingClosure(SESSION), record);
-  // Different outcome, or different role, while pinned: refused, and the pin is untouched.
-  for (const intruder of [
-    { outcome: "revoked", byRole: "initiator", closedAtMs: "1750000000000" },
-    { outcome: "closed", byRole: "responder", closedAtMs: "1750000000000" },
-  ]) {
+  // The other role's close while a close is pinned: refused, and the pin is untouched.
+  const refuses = (intruder, pinned) => {
     try { store.setPendingClosure(SESSION, intruder); assert.fail("expected throw"); }
     catch (e) { assert.equal(e instanceof StandaloneAdmissionError && e.reason, "CLOSURE_PENDING"); }
-    assert.deepEqual(store.pendingClosure(SESSION), record);
-  }
+    assert.deepEqual(store.pendingClosure(SESSION), pinned);
+  };
+  refuses({ outcome: "closed", byRole: "responder", closedAtMs: "1750000000000" }, record);
+  // A revoke (by either role) replaces a pinned close: revocation wins over a close that has
+  // not reached the ledger (the coordinator checks that it has not).
+  const revoke = Object.freeze({ outcome: "revoked", byRole: "responder", closedAtMs: "1750000000005" });
+  store.setPendingClosure(SESSION, revoke);
+  assert.deepEqual(store.pendingClosure(SESSION), revoke);
+  // Nothing but its own retry replaces a pinned revoke.
+  refuses({ outcome: "closed", byRole: "initiator", closedAtMs: "1750000000000" }, revoke);
+  refuses({ outcome: "revoked", byRole: "initiator", closedAtMs: "1750000000000" }, revoke);
   // The pin clears only via clearPendingClosure, after which a fresh shape is accepted.
   store.clearPendingClosure(SESSION);
   assert.equal(store.pendingClosure(SESSION), undefined);

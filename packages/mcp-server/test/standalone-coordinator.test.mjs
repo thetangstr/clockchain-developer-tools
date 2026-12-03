@@ -299,7 +299,7 @@ test("an expired channel refuses closure with EXPIRED before any ledger write", 
   assert.equal(status.stage, "expired");
 });
 
-test("a different outcome while a closure pin exists refuses with CLOSURE_PENDING and the ledger is untouched", async () => {
+test("the other party's close while a close is pinned refuses with CLOSURE_PENDING and the ledger is untouched", async () => {
   const ledger = flakyLedger();
   ledger.failClosureLogs();
   const instance = coordinator(ledger);
@@ -311,9 +311,10 @@ test("a different outcome while a closure pin exists refuses with CLOSURE_PENDIN
     (error) => error instanceof Error && error.name === "TransientLedgerError",
   );
   assert.equal((await ledger.searchAsset(reference)).length, 0);
-  // The responder's revoke is a different outcome than the pinned close: refused before anchoring.
+  // The responder's close is a different role than the pinned close: refused before anchoring.
+  // (A revoke is not refused: revocation wins over a pending close; see standalone-audit-fixes.)
   let error = null;
-  try { await instance.invoke("channel_revoke", { access: session.accept.responderAccess }); } catch (e) { error = e; }
+  try { await instance.invoke("channel_close", { access: session.accept.responderAccess }); } catch (e) { error = e; }
   assert.equal(error instanceof StandaloneAdmissionError && error.reason, "CLOSURE_PENDING");
   assert.equal((await ledger.searchAsset(reference)).length, 0);
   // The like-for-like retry still lands the identical pinned record once the ledger heals.

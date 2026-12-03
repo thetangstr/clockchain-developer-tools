@@ -849,15 +849,23 @@ export function createStandaloneCoordinator(options: {
         // AND store-mutation failures and a retry re-anchors the byte-identical record. The
         // candidate reuses the pinned closedAtMs while a like-for-like pin exists; a different
         // outcome or role while pinned is refused by setPendingClosure (CLOSURE_PENDING) before
-        // the ledger is touched.
+        // the ledger is touched, except a revoke over a close.
         const pinned = store.pendingClosure(session.sessionId);
+        // Revocation is immediate and wins over a close that has not reached the ledger. A close
+        // that did reach it (an attempt that failed after its write) stands: it completes, and
+        // there is nothing left to revoke.
+        const revokesClose = outcome === "revoked" && pinned?.outcome === "closed";
+        if (revokesClose && await closureLanded(session.sessionId, pinned)) {
+          await commitClosure(session.sessionId, pinned);
+          throw new StandaloneAdmissionError("NOT_OPEN");
+        }
         const closureRecord = normalizeStandaloneClosure({
           schema: "clockchain.standalone-handshake-closure/v1",
           protocol: STANDALONE_HANDSHAKE_PROTOCOL,
           sessionId: session.sessionId,
           outcome,
           byRole: role,
-          closedAtMs: String(pinned?.closedAtMs ?? Math.floor(now())),
+          closedAtMs: String((revokesClose ? undefined : pinned?.closedAtMs) ?? Math.floor(now())),
           externalBusinessActionPerformed: false,
         });
         store.setPendingClosure(session.sessionId, closureRecord);
