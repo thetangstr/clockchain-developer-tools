@@ -322,22 +322,26 @@ export async function ensurePoolHealthy(
 /**
  * Ledger references under `shadow:` belong to hosted Shadow (`shadow:v1:<sessionId>`, written with the delegated key).
  * Its verifier counts every ledger record under a session's reference as part of that session, so a record written
- * there through /mcp, which uses the same delegated key, would make an honest session fail verification. Every /mcp
- * write is refused when its final reference, after any `did` is folded in, starts with `shadow:` (any case).
+ * there through /mcp, which uses the same delegated key, would make an honest session fail verification. Likewise
+ * `standalone-handshake-v1:` belongs to the Standalone Handshake (`standalone-handshake-v1:<sessionId>:<kind>`): it
+ * reuses a same-hash record there and refuses forever on a different-hash one, so a record pre-written there through
+ * /mcp would hijack or brick that session's anchors. Every /mcp write is refused when its final reference, after any
+ * `did` is folded in, starts with either prefix (any case).
  */
-const RESERVED_REFERENCE = /^\s*shadow:/i;
+const RESERVED_REFERENCE = /^\s*(?:shadow|standalone-handshake-v1):/i;
 
 export class ReservedReferenceError extends Error {
   constructor() {
     super(
-      'References starting with "shadow:" are reserved for hosted Shadow records, so this write was refused and nothing ' +
-        "was anchored. Choose an asset_reference_id (or did / agent_id) that does not make the reference start with \"shadow:\".",
+      'References starting with "shadow:" are reserved for hosted Shadow records, and references starting with ' +
+        '"standalone-handshake-v1:" for Standalone Handshake records, so this write was refused and nothing was anchored. ' +
+        "Choose an asset_reference_id (or did / agent_id) that does not make the reference start with either prefix.",
     );
     this.name = "ReservedReferenceError";
   }
 }
 
-/** Throws {@link ReservedReferenceError} for a reference hosted Shadow owns. */
+/** Throws {@link ReservedReferenceError} for a reference hosted Shadow or the Standalone Handshake owns. */
 export function refuseReservedReference(reference: string): void {
   if (RESERVED_REFERENCE.test(reference.replace(/[\p{Cf}\p{Mn}\u115f\u1160\u2800\u3164\uffa0]/gu, ""))) throw new ReservedReferenceError();
 }
@@ -717,7 +721,7 @@ export function registerTools(
           throw e;
         }
         const labelled = Boolean(labels.actionType || labels.intentType);
-        // The reference exactly as it will be stored (did folded in): never under hosted Shadow's `shadow:`.
+        // The reference exactly as it will be stored (did folded in): never under a reserved prefix (`shadow:`, `standalone-handshake-v1:`).
         refuseReservedReference(did ? `${did}:${asset_reference_id}` : asset_reference_id);
         // Truthful anchoring: refuse the write up front if the pool is degraded (unless opted in).
         await ensurePoolHealthy(client, allow_degraded);
