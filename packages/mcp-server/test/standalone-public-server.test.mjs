@@ -448,7 +448,7 @@ test("an oversized /connect/mcp body is refused with 413 before anything runs, a
     assert.equal(declaredBody.jsonrpc, "2.0");
     assert.equal(declaredBody.id, null);
     assert.equal(declaredBody.error.code, -32600);
-    assert.match(declaredBody.error.message, /1 MiB/);
+    assert.match(declaredBody.error.message, /2 MiB/);
 
     // No declared length (chunked): reading stops once the cap is passed.
     const streamed = await new Promise((resolve, reject) => {
@@ -460,20 +460,25 @@ test("an oversized /connect/mcp body is refused with 413 before anything runs, a
       req.on("error", (error) => { if (error.code !== "EPIPE" && error.code !== "ECONNRESET") reject(error); });
       const chunk = "x".repeat(64 * 1024);
       req.write(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"pad":"`);
-      for (let i = 0; i < 40; i += 1) req.write(chunk);
+      for (let i = 0; i < 48; i += 1) req.write(chunk);
       req.end(`"}}`);
     });
     assert.equal(streamed.status, 413);
     assert.equal(streamed.body.error.code, -32600);
     assert.deepEqual(calls, [], "invoke never ran for an oversized body");
 
-    // An ordinary call still goes through.
+    // An ordinary call still goes through, and so does the largest legitimate request (about
+    // 960 KiB with worst-case JSON escaping), with room to spare.
     const ok = await fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: ACCEPT }, body: JSON.stringify(call) });
     assert.equal(ok.status, 200);
     const text = await ok.text();
     const data = text.split("\n").find((line) => line.startsWith("data:"));
     assert.equal(JSON.parse(data ? data.slice(5) : text).result.structuredContent.action, "wait");
-    assert.deepEqual(calls, ["handshake_next"]);
+    const large = JSON.stringify({ ...call, params: { ...call.params, arguments: { ...call.params.arguments, pad: "x".repeat(1536 * 1024) } } });
+    const largeResponse = await fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: ACCEPT }, body: large });
+    assert.equal(largeResponse.status, 200);
+    await largeResponse.text();
+    assert.deepEqual(calls, ["handshake_next", "handshake_next"]);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

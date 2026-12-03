@@ -25,8 +25,9 @@ const ROLE_ACCESS_HANDLE_TTL_MS = 60 * 60_000;
 const ROLE_ACCESS_HANDLE_LIMIT = 10_000;
 // Tools that commit a new role, whose result needs a new role handle.
 const ROLE_COMMITTING_TOOLS = new Set(["handshake_invite", "handshake_accept_invitation", "handshake_accept_from_mailbox"]);
-// Largest request body /connect/mcp reads. A tool call is a few KiB (a 16 KiB message at most).
-export const MAX_REQUEST_BODY_BYTES = 1024 * 1024;
+// Largest request body /connect/mcp reads. The largest legitimate request is about 960 KiB
+// with worst-case JSON escaping, so the cap leaves headroom above it.
+export const MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024;
 
 // A playbook an LLM agent can follow end to end from one natural-language request.
 // Kept to at most 25 lines (asserted in tests) so it survives being pasted into a prompt.
@@ -330,7 +331,7 @@ export function createStandaloneHttpHandler(options: {
     if (req.method === "POST" && transportReadsBody(req)) {
       const raw = await readWholeBody(req, MAX_REQUEST_BODY_BYTES);
       if (raw === undefined) {
-        writeJsonRpcError(res, 413, -32600, "Request body is larger than 1 MiB.");
+        writeJsonRpcError(res, 413, -32600, "Request body is larger than 2 MiB.");
         return;
       }
       try {
