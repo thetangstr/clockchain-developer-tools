@@ -8,10 +8,9 @@ export const V2_HELPER_VERSION = "2.1.8";
 export const V2_HELPER_ASSET_PREFIX =
   `https://github.com/thetangstr/clockchain-handshake-v2/releases/download/v${V2_HELPER_VERSION}/`;
 
-// The public URL of the CURRENT build's handshake endpoint. While the ACM4
-// demo pin is live (Caddyfile routes /handshake/mcp to the frozen 2.1.6
-// instance), the current build serves its handshake surface under /next —
-// swap this back to /handshake/mcp when the pin is removed.
+// The published URL of the current build's handshake endpoint. The Caddyfile
+// routes both /handshake/mcp and /next/handshake/mcp to the current build; the
+// frozen 2.1.6 ACM4 instance stays at /acm4/*.
 export const V2_PUBLIC_ENDPOINT = "https://mcp.clockchain.network/next/handshake/mcp";
 
 export type V2ReleasePin = Readonly<{

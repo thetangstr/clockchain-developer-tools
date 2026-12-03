@@ -3,9 +3,9 @@
 This deployment keeps the existing EC2, Docker Compose, and Caddy edge. Caddy is
 the only public ingress. The authenticated MCP remains at `/mcp`; the isolated
 eight-tool stakeholder handshake is at `/handshake/mcp`; `/health` stays public.
-While the ACM4 demo pin is live (Caddyfile), `/handshake/mcp` routes to the
-frozen 2.1.6 demo instance and this build's handshake surface is
-`/next/handshake/mcp`.
+`/handshake/mcp` and `/next/handshake/mcp` both route to this build (Caddyfile;
+the published endpoint is `/next/handshake/mcp`). The frozen 2.1.6 ACM4 demo
+instance stays reachable at `/acm4/*` for rollback.
 
 ## Required SSM parameters
 
@@ -105,7 +105,20 @@ a `timer_set` whose `webhook_url` targets it. Poll (`timer_status`) always works
    clean, load the active host-root private key from SSM, and record its public
    fingerprint in the release pin.
 3. Install the matching MCP commit and rotate the active/previous role-access
-   key pair if required. `scripts/deploy-box.sh <sha> [--yes] [--full-restart] [--allow-infra-drift]`
+   key pair if required.
+
+   **Prerequisite: push the commit to the box's mirror.** The box checkout
+   fetches from the public mirror `thetangstr/clockchain-developer-tools` (its
+   remote `origin`), not from `clockchain-network/clockchain-mcp`. After the
+   merge, fast-forward push the merged commit to the mirror's `main`
+   (`git push https://github.com/thetangstr/clockchain-developer-tools.git <sha>:refs/heads/main`).
+   Otherwise the box cannot see the commit: the deploy fails with
+   `path ... exists on disk, but not in <sha>` and leaves the box untouched.
+   `deploy-box.sh` checks this locally before any SSM call (the SHA must be on
+   `origin/main` and be the mirror's `main` or an ancestor of it;
+   `CLOCKCHAIN_BOX_MIRROR_URL` overrides the mirror URL).
+
+   `scripts/deploy-box.sh <sha> [--yes] [--full-restart] [--allow-infra-drift]`
    does this step over SSM in one of two modes (flags in any order):
 
    - **Code-only (default).** Recreates only the `mcp` container; `caddy`
@@ -182,7 +195,8 @@ Run these before any stakeholder demonstration:
 GET https://mcp.clockchain.network/health                         -> 200
 GET https://mcp-aws.clockchain.network/health                     -> 200
 GET https://mcp.clockchain.network/.well-known/agent-handshake.json -> 200 and the approved release pin
-POST https://mcp.clockchain.network/next/handshake/mcp            -> MCP initialize on the current build (no creds); /handshake/mcp is the ACM4-pinned demo while the pin is live
+POST https://mcp.clockchain.network/handshake/mcp                 -> MCP initialize on the current build (no creds)
+POST https://mcp.clockchain.network/next/handshake/mcp            -> MCP initialize on the current build (no creds); the frozen 2.1.6 instance is at /acm4/*
 POST https://mcp.clockchain.network/mcp                           -> still requires authenticated MCP credentials
 ```
 
