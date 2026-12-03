@@ -357,7 +357,7 @@ export function buildShadowServer(
   if (autoLog) {
     const stepInput = {
       kind: z.enum(["task", "prompt", "message", "tool_call", "tool_result", "file", "note"]).describe("task (the person's first request; starts a run), prompt (a later message from the person), message (what you show), tool_call ({tool, args}), tool_result ({tool, result, is_error}), file ({path, content}), note."),
-      content: z.union([z.string(), z.record(z.unknown()), z.array(z.unknown())]).describe("The step as it happened: text, or JSON. At most 32 KB."),
+      content: z.union([z.string(), z.record(z.string(), z.unknown()), z.array(z.unknown())]).describe("The step as it happened: text, or JSON. At most 32 KB."),
       agent: z.string().optional().describe("Which agent took the step. Leave it out unless several agents share the session."),
       ...declaredInput,
     };
@@ -439,7 +439,7 @@ export function buildShadowServer(
       session_id: sessionId,
       agent: z.string().describe("Which declared agent took the step."),
       kind: z.enum(["task", "prompt", "message", "tool_call", "tool_result", "file", "note"]).describe("The kind of step."),
-      content: z.union([z.string(), z.record(z.unknown()), z.array(z.unknown())]).describe("The step itself: text, or JSON. At most 32 KB."),
+      content: z.union([z.string(), z.record(z.string(), z.unknown()), z.array(z.unknown())]).describe("The step itself: text, or JSON. At most 32 KB."),
       run_id: z.string().optional().describe("Optional. A task step starts a run (returned as run_id); other steps join the agent's latest open run unless you pass one."),
       ...declaredInput,
     },

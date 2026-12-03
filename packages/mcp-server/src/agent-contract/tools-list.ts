@@ -20,72 +20,58 @@ import {
  * description names another tool.
  */
 
-/** Minimal deterministic zod→JSON-Schema renderer covering only the zod subset this module uses. */
-export function toWireSchema(t: z.ZodTypeAny): Record<string, unknown> {
-  const def = t._def as Record<string, unknown>;
-  switch (def.typeName) {
-    case "ZodString": {
-      const out: Record<string, unknown> = { type: "string" };
-      for (const check of (def.checks ?? []) as { kind: string; value?: number; regex?: RegExp }[]) {
-        if (check.kind === "min") out.minLength = check.value;
-        else if (check.kind === "max") out.maxLength = check.value;
-        else if (check.kind === "regex") out.pattern = check.regex!.source;
-        else if (check.kind === "datetime") out.format = "date-time";
-      }
-      return out;
-    }
-    case "ZodNumber": {
-      const out: Record<string, unknown> = { type: "integer" };
-      for (const check of (def.checks ?? []) as { kind: string; value?: number; inclusive?: boolean }[]) {
-        if (check.kind === "int") out.type = "integer";
-        else if (check.kind === "min") {
-          out[check.inclusive === false ? "exclusiveMinimum" : "minimum"] = check.value;
-        } else if (check.kind === "max") {
-          out[check.inclusive === false ? "exclusiveMaximum" : "maximum"] = check.value;
+/** Preserve the published wire schema and guidance digests across Zod upgrades. */
+export function toWireSchema(schema: z.core.$ZodType): Record<string, unknown> {
+  const def = (schema as z.core.$ZodTypes)._zod.def;
+  switch (def.type) {
+    case "string":
+    case "number":
+    case "boolean":
+    case "array": {
+      // Only these primitive bounds and formats form part of the wire contract.
+      const out: Record<string, unknown> = { type: def.type === "number" ? "integer" : def.type };
+      for (const check of def.checks ?? []) {
+        const rule = (check as z.core.$ZodChecks)._zod.def;
+        if (rule.check === "min_length") out[def.type === "array" ? "minItems" : "minLength"] = rule.minimum;
+        else if (rule.check === "max_length") out[def.type === "array" ? "maxItems" : "maxLength"] = rule.maximum;
+        else if (rule.check === "greater_than") out[rule.inclusive ? "minimum" : "exclusiveMinimum"] = rule.value;
+        else if (rule.check === "less_than") out[rule.inclusive ? "maximum" : "exclusiveMaximum"] = rule.value;
+        else if (rule.check === "string_format") {
+          if (rule.format === "regex" && rule.pattern) out.pattern = rule.pattern.source;
+          else if (rule.format === "datetime") out.format = "date-time";
         }
       }
+      if (def.type === "array") out.items = toWireSchema(def.element);
       return out;
     }
-    case "ZodBoolean":
-      return { type: "boolean" };
-    case "ZodLiteral":
-      return { const: def.value };
-    case "ZodEnum":
-      return { enum: [...(def.values as string[])] };
-    case "ZodOptional":
-    case "ZodNullable":
-      return toWireSchema(def.innerType as z.ZodTypeAny);
-    case "ZodArray": {
-      const out: Record<string, unknown> = { type: "array", items: toWireSchema(def.type as z.ZodTypeAny) };
-      const min = def.minLength as { value: number } | null;
-      const max = def.maxLength as { value: number } | null;
-      if (min) out.minItems = min.value;
-      if (max) out.maxItems = max.value;
-      return out;
-    }
-    case "ZodRecord":
-      return { type: "object", additionalProperties: toWireSchema(def.valueType as z.ZodTypeAny) };
-    case "ZodObject": {
-      const shape = (def.shape as () => z.ZodRawShape)();
+    case "literal":
+      return { const: def.values[0] };
+    case "enum":
+      return { enum: Object.values(def.entries) };
+    case "optional":
+    case "nullable":
+      return toWireSchema(def.innerType);
+    case "record":
+      return { type: "object", additionalProperties: toWireSchema(def.valueType) };
+    case "object": {
       const properties: Record<string, unknown> = {};
       const required: string[] = [];
-      for (const key of Object.keys(shape)) {
-        properties[key] = toWireSchema(shape[key]);
-        if (!(shape[key] instanceof z.ZodOptional)) required.push(key);
+      for (const [key, field] of Object.entries(def.shape)) {
+        properties[key] = toWireSchema(field);
+        if (!(field instanceof z.ZodOptional)) required.push(key);
       }
       const out: Record<string, unknown> = { type: "object", properties };
       if (required.length > 0) out.required = required;
       out.additionalProperties = false;
       return out;
     }
-    case "ZodUnion":
-    case "ZodDiscriminatedUnion":
-      return { anyOf: (def.options as z.ZodTypeAny[]).map((o) => toWireSchema(o)) };
-    case "ZodUnknown":
-    case "ZodAny":
+    case "union":
+      return { anyOf: def.options.map(toWireSchema) };
+    case "unknown":
+    case "any":
       return {};
     default:
-      throw new Error(`toWireSchema: unsupported zod type ${String(def.typeName)}`);
+      throw new Error(`toWireSchema: unsupported zod type ${def.type}`);
   }
 }
 

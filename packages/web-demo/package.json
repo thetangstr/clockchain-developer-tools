@@ -17,7 +17,7 @@
   "dependencies": {
     "@clockchain/core": "0.1.0",
     "@clockchain/mcp-server": "0.1.0",
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "viem": "^2.56.3"
   },
   "engines": {

@@ -45,8 +45,8 @@
   "dependencies": {
     "@clockchain/clock-sdk": "*",
     "@clockchain/core": "*",
-    "@modelcontextprotocol/sdk": "^1.29.0",
-    "zod": "^3.24"
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
   },
   "engines": {
     "node": ">=18"
