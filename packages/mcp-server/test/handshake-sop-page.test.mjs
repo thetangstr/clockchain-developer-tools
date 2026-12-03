@@ -23,6 +23,13 @@ test("the SOP names the production endpoint, manifest, and helper release in bot
   }
 });
 
+test("the SOP gives Codex a config.toml entry for when codex mcp add hangs on OAuth", () => {
+  for (const body of [HANDSHAKE_SOP_HTML, HANDSHAKE_SOP_TXT]) {
+    assert.match(body, /codex mcp add[\s\S]*hangs[\s\S]*OAuth[\s\S]*~\/\.codex\/config\.toml/);
+    assert.match(body, new RegExp(`\\[mcp_servers\\.clockchain-handshake\\]\\s*\\n\\s*url = "${ENDPOINT.replaceAll(".", "\\.")}"`));
+  }
+});
+
 test("the SOP lists exactly the eight public tools", () => {
   assert.equal(V2_PUBLIC_TOOL_NAMES.length, 8);
   for (const name of V2_PUBLIC_TOOL_NAMES) {
