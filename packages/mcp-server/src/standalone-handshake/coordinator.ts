@@ -369,7 +369,10 @@ export function createStandaloneCoordinator(options: {
       },
     );
     let timer: NodeJS.Timeout | undefined;
-    await Promise.race([anchoring, new Promise<void>((resolve) => { timer = setTimeout(resolve, READ_ANCHOR_WAIT_MS); timer.unref(); })]);
+    const readDeadline = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, READ_ANCHOR_WAIT_MS);
+    });
+    await Promise.race([anchoring, readDeadline]);
     clearTimeout(timer);
   }
 
