@@ -1238,9 +1238,12 @@ async function createBoundedWaitHarness(overrides = {}) {
     verifiedHelperPrefix,
   });
   const invited = await coordinator.invite(terms);
-  const accepted = await coordinator.acceptInvitation(invited.responderInvitation);
+  // `unclaimed`: the Responder never accepts, so the relay carries the
+  // Initiator's invitation_created and no invitation_claimed.
+  const accepted = overrides.unclaimed ? null : await coordinator.acceptInvitation(invited.responderInvitation);
   Object.assign(harness, {
-    accesses: { initiator: invited.initiatorAccess, responder: accepted.responderAccess },
+    accesses: { initiator: invited.initiatorAccess, responder: accepted?.responderAccess },
+    invited,
     addresses,
     coordinator,
     fund: (role) => messages.push({ seq: String(messages.length + 1), kind: "agent_v2_funding_record", role: "host", body: { role, address: addresses[role] }, sessionId }),
@@ -1607,6 +1610,51 @@ test("an expired role access stays role_access_invalid when funding landed befor
     (error) => error.name === "V2RoleAccessError",
   );
   // A forged or malformed token still reports role_access_invalid regardless.
+  await assert.rejects(
+    () => harness.coordinator.next({ access: `${harness.accesses.initiator}x` }),
+    (error) => error.name === "V2RoleAccessError",
+  );
+});
+
+test("agent_handshake_next reports invitation_expired once a never-claimed invitation's claim window lapsed", async () => {
+  const harness = await createBoundedWaitHarness({ unclaimed: true });
+  await harness.join("initiator");
+  const claimExpiresAtMs = Number(harness.invited.invitationExpiresAtMs);
+  // Inside the claim window (and its post-landing allowance) it still waits on funding.
+  harness.setClock(claimExpiresAtMs + 5_000);
+  assert.equal((await harness.coordinator.next({ access: harness.accesses.initiator, waitMs: 0 })).stage, "awaiting_funding");
+  // Past it, with no invitation_claimed on the relay, the session is over.
+  harness.setClock(claimExpiresAtMs + 5_001);
+  await assert.rejects(
+    () => harness.coordinator.next({ access: harness.accesses.initiator, waitMs: 0 }),
+    (error) => error.name === "V2SessionInvitationExpiredError" &&
+      error.reasonCode === "AGENT_HANDSHAKE_V2_INVITATION_EXPIRED",
+  );
+});
+
+test("agent_handshake_next keeps waiting on funding after the claim window when the invitation was claimed", async () => {
+  const harness = await createBoundedWaitHarness();
+  await harness.join("initiator");
+  await harness.join("responder");
+  const claimExpiresAtMs = Number(readV2RoleAccessPayload(harness.invited.responderInvitation).expMs);
+  harness.setClock(claimExpiresAtMs + 60_000);
+  for (const role of ["initiator", "responder"]) {
+    const outcome = await harness.coordinator.next({ access: harness.accesses[role], waitMs: 0 });
+    assert.equal(outcome.stage, "awaiting_funding");
+    assert.equal(outcome.waitingOn, "clockchain_host");
+  }
+});
+
+test("an expired role access reports invitation_expired when the invitation was never claimed", async () => {
+  const harness = await createBoundedWaitHarness({ unclaimed: true });
+  await harness.join("initiator");
+  harness.setClock(Number(discovery.sessionDeadlineMs));
+  await assert.rejects(
+    () => harness.coordinator.next({ access: harness.accesses.initiator }),
+    (error) => error.name === "V2SessionInvitationExpiredError" &&
+      error.reasonCode === "AGENT_HANDSHAKE_V2_INVITATION_EXPIRED",
+  );
+  // A forged or malformed token still reports role_access_invalid.
   await assert.rejects(
     () => harness.coordinator.next({ access: `${harness.accesses.initiator}x` }),
     (error) => error.name === "V2RoleAccessError",
