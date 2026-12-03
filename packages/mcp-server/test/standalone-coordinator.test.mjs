@@ -232,7 +232,8 @@ test("anchoring fails hard when the reference already holds a different digest, 
   await ledger.log({ assetHash: "e".repeat(64), assetReferenceId: `standalone-handshake-v1:${session.invite.sessionId}:closure` });
   await assert.rejects(
     () => instance.invoke("channel_close", { access: session.invite.initiatorAccess }),
-    (error) => error instanceof Error && error.name === "StandaloneCoordinatorError",
+    // A deterministic failure of a closure is refused as such (non-retryable).
+    (error) => error instanceof Error && error.reason === "CLOSURE_UNRECORDABLE",
   );
   assert.equal(logs, 3); // the guard fired before any append
   const status = await instance.invoke("handshake_status", { access: session.invite.initiatorAccess });

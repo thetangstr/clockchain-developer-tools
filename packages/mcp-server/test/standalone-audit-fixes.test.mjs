@@ -556,3 +556,51 @@ for (const variant of ["a session file from a build without the marker", "a pin 
     assert.deepEqual([...digests], [result.closureAnchor.digest]);
   });
 }
+
+// ---- one digest per reference, and a closure that can never be recorded is said so ---------------
+
+test("two timed-out writes of the same closure that both commit are one closure, not a wedge", async () => {
+  const h = harness();
+  const { a, b } = await openedSession(h);
+  const sessionId = (await h.instance.invoke("handshake_status", { access: a })).sessionId;
+  const log = h.ledger.log;
+  const late = [];
+  h.ledger.log = async (entry) => {
+    if (entry.assetReferenceId.endsWith(":closure") && late.length < 2) {
+      late.push(entry);
+      throw new Error("log timed out");
+    }
+    return log(entry);
+  };
+  await assert.rejects(h.instance.invoke("channel_close", { access: a }), /log timed out/);
+  await assert.rejects(h.instance.invoke("channel_close", { access: a }), /log timed out/);
+  for (const entry of late) await log(entry);
+  const records = underReference(h, `standalone-handshake-v1:${sessionId}:closure`);
+  assert.equal(records.length, 2);
+  assert.equal(new Set(records.map((entry) => entry.assetHash)).size, 1);
+  const closed = await h.instance.invoke("channel_close", { access: a });
+  assert.equal(closed.outcome, "closed");
+  assert.equal(closed.closureAnchor.blockHeight, records.map((entry) => entry.blockHeight).sort((x, y) => Number(x) - Number(y))[0], "the earliest record");
+  assert.equal((await h.next(b)).action, "closed");
+});
+
+test("a pending closure that fails deterministically is refused truthfully and logged on every retry, never a silent wait", async (t) => {
+  const h = harness();
+  const { a, b } = await openedSession(h);
+  const status = await h.instance.invoke("handshake_status", { access: a });
+  const sessionId = status.sessionId;
+  // A different record already sits under this session's :closure reference.
+  await h.ledger.log({ assetHash: "f".repeat(64), assetReferenceId: `standalone-handshake-v1:${sessionId}:closure` });
+  const errors = t.mock.method(console, "error", () => undefined);
+  const logged = () => errors.mock.calls.map((call) => JSON.parse(call.arguments[0])).filter((line) => line.event === "handshake_closure_unrecordable" && line.sessionId === sessionId);
+
+  assert.equal(await refusal(h.instance.invoke("channel_close", { access: a })), "CLOSURE_UNRECORDABLE");
+  assert.equal(logged().length, 1);
+  for (const access of [a, b]) assert.equal(await refusal(h.next(access)), "CLOSURE_UNRECORDABLE", "not a CLOSURE_PENDING wait");
+  h.setNow(Number(status.expiresAtMs) + 10 * MIN);
+  assert.equal(await refusal(h.next(b)), "CLOSURE_UNRECORDABLE");
+  const lines = logged();
+  assert.equal(lines.length, 4, "logged every time it is retried");
+  assert.equal(lines.at(-1).pastExpiry, true);
+  assert.equal((await h.instance.invoke("handshake_status", { access: a })).stage, "open", "no conflicting record is written to end it");
+});

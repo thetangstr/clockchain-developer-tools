@@ -134,8 +134,10 @@ async function anchorStandalone(client: any, record: Readonly<Record<string, any
   const underReference = (Array.isArray(found) ? found : []).filter((entry: any) => entry.assetReferenceId === reference);
   // Fail hard on a conflicting anchor: the reference already exists with a different digest.
   if (underReference.some((entry: any) => entry.assetHash !== digest)) throw new StandaloneCoordinatorError();
-  const matches = underReference.filter((entry: any) => entry.assetHash === digest);
-  if (matches.length > 1) throw new StandaloneCoordinatorError();
+  // One digest per reference, not one record: a write that timed out client-side and was
+  // retried can commit twice. The same record twice is the same anchor; the earliest is used.
+  const height = (entry: any): bigint => (/^(?:0|[1-9][0-9]*)$/.test(String(entry.blockHeight ?? "")) ? BigInt(entry.blockHeight) : BigInt(Number.MAX_SAFE_INTEGER));
+  const matches = underReference.filter((entry: any) => entry.assetHash === digest).sort((x: any, y: any) => (height(x) < height(y) ? -1 : height(x) > height(y) ? 1 : 0));
   let ledgerRecord = matches[0];
   if (!ledgerRecord && canWrite) {
     beforeWrite?.();
@@ -201,6 +203,9 @@ export function createStandaloneCoordinator(options: {
   // passed) runs one call at a time, so nothing decides about a pinned closure while its
   // anchor is still being written.
   const closing = new Map<string, Promise<void>>();
+  // Sessions whose pinned closure failed deterministically (e.g. a different record already
+  // under its reference): retried on every handshake_next and refused truthfully, never a wait.
+  const unrecordableClosures = new Set<string>();
   // Facilitation time never fails a call: it falls back to the wall clock like housekeeping.
   const softNow = () => {
     try {
@@ -394,7 +399,25 @@ export function createStandaloneCoordinator(options: {
   async function commitClosure(sessionId: string, record: Readonly<Record<string, any>>): Promise<Record<string, unknown>> {
     const outcome = record.outcome;
     const role = record.byRole;
-    const anchor = await anchorStandalone(client, record, closureReference(sessionId), true, () => store.markClosureWriteAttempted(sessionId));
+    let anchor: any;
+    try {
+      anchor = await anchorStandalone(client, record, closureReference(sessionId), true, () => store.markClosureWriteAttempted(sessionId));
+    } catch (error) {
+      if (!(error instanceof StandaloneCoordinatorError)) throw error;
+      // Deterministic: retrying the same record cannot succeed, and no other record may be
+      // written under the reference. The session stays open (no conflicting record ends it);
+      // the failure is loud for the operator every time, and truthful for the agents.
+      unrecordableClosures.add(sessionId);
+      let pastExpiry: boolean | null = null;
+      try {
+        pastExpiry = now() >= Number(store.getSession(sessionId)?.expiresAtMs);
+      } catch {
+        // Protocol clock unavailable: reported as unknown.
+      }
+      console.error(JSON.stringify({ event: "handshake_closure_unrecordable", sessionId, outcome, byRole: role, pastExpiry, reason: error.message }));
+      throw new StandaloneAdmissionError("CLOSURE_UNRECORDABLE");
+    }
+    unrecordableClosures.delete(sessionId);
     store.batch(() => {
       (outcome === "closed" ? store.closeChannel : store.revokeChannel).call(store, sessionId, role);
       store.addAnchors(sessionId, [{ kind: outcome === "closed" ? "closure" : "revocation", ...anchor }]);
@@ -404,10 +427,12 @@ export function createStandaloneCoordinator(options: {
     return { sessionId, outcome, byRole: role, closureAnchor: anchor };
   }
 
-  // A pinned closure on an open channel whose clock deadline (expiry or a turn) has passed.
+  // A pinned closure on an open channel whose clock deadline (expiry or a turn) has passed, or
+  // that is known to fail deterministically (retried, and refused, on every call).
   function pinDue(sessionId: string): boolean {
     const session = store.getSession(sessionId);
     if (store.pendingClosure(sessionId) === undefined || session === undefined || session.stage !== "open") return false;
+    if (unrecordableClosures.has(sessionId)) return true;
     const deadline = nextDeadline(session);
     return deadline !== undefined && now() >= deadline.atMs;
   }
@@ -986,9 +1011,13 @@ export function createStandaloneCoordinator(options: {
     const auth = authedSession(args);
     const { session, role, previousSeenAtMs, previousEventCount } = auth;
     // A pinned closure whose deadline passed is settled before anything is reported. If the
-    // ledger fails, the pin stays and the answer below is the CLOSURE_PENDING wait: retried on
-    // the next call, never an error for either party.
-    if (pinDue(session.sessionId)) await serialClosure(session.sessionId, () => settleDuePin(session.sessionId)).catch(() => undefined);
+    // ledger fails transiently, the pin stays and the answer below is the CLOSURE_PENDING wait,
+    // retried on the next call. A closure that can never be recorded is refused as such.
+    if (pinDue(session.sessionId)) {
+      await serialClosure(session.sessionId, () => settleDuePin(session.sessionId)).catch((error) => {
+        if (error instanceof StandaloneAdmissionError && error.reason === "CLOSURE_UNRECORDABLE") throw error;
+      });
+    }
     let result = await holdForNext(args, session, role);
     // F3: a stall on an open channel is anchored before either party is told it ended.
     if (result.action === "stalled" && session.stalled?.fromStage === "open" && !result.terminal.anchors.some((anchor: any) => anchor.kind === "stall-closure")) {
