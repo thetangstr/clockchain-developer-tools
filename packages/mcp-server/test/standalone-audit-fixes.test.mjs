@@ -338,3 +338,23 @@ test("while a closure is pending, handshake_next tells neither party to send, th
   await r.instance.invoke("channel_revoke", { access: opened.b });
   assert.equal((await r.next(opened.a)).action, "revoked");
 });
+
+test("a ledger read failure while a pending closure is due is a CLOSURE_PENDING wait, not an error", async () => {
+  const h = harness();
+  const { a, b } = await openedSession(h);
+  const openedAtMs = Number((await h.instance.invoke("handshake_status", { access: a })).openedAtMs);
+  const outage = closureOutage(h);
+  await assert.rejects(h.instance.invoke("channel_close", { access: a }), /ledger down/);
+  const searchAsset = h.ledger.searchAsset;
+  h.ledger.searchAsset = async (reference) => {
+    if (outage.down && reference.endsWith(":closure")) throw new Error("search down");
+    return searchAsset(reference);
+  };
+  h.setNow(openedAtMs + 15 * MIN); // past the first turn's deadline: the pending close is due
+  for (const access of [a, b]) {
+    const step = await h.next(access);
+    assert.equal(step.action, "wait");
+    assert.equal(step.reason, "CLOSURE_PENDING");
+    assert.equal(typeof step.retryAfterMs, "number");
+  }
+});

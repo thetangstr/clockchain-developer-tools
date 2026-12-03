@@ -984,8 +984,10 @@ export function createStandaloneCoordinator(options: {
     if (typeof args.access === "string" && args.access.startsWith("slt_")) return mailboxNext(args);
     const auth = authedSession(args);
     const { session, role, previousSeenAtMs, previousEventCount } = auth;
-    // A pinned closure whose deadline passed is settled before anything is reported.
-    if (pinDue(session.sessionId)) await serialClosure(session.sessionId, () => settleDuePin(session.sessionId));
+    // A pinned closure whose deadline passed is settled before anything is reported. If the
+    // ledger fails, the pin stays and the answer below is the CLOSURE_PENDING wait: retried on
+    // the next call, never an error for either party.
+    if (pinDue(session.sessionId)) await serialClosure(session.sessionId, () => settleDuePin(session.sessionId)).catch(() => undefined);
     let result = await holdForNext(args, session, role);
     // F3: a stall on an open channel is anchored before either party is told it ended.
     if (result.action === "stalled" && session.stalled?.fromStage === "open" && !result.terminal.anchors.some((anchor: any) => anchor.kind === "stall-closure")) {
