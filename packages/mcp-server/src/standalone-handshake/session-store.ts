@@ -444,7 +444,7 @@ export function createStandaloneSessionStore(options: {
     }
   }
 
-  function restoreSession(record: any): void {
+  function restoreSession(record: any, fromBackup = false): void {
     const messages = loadMessageLog(record.sessionId);
     const session = { ...record, messages, prompted: new Set(record.prompted), noticeKeys: new Set(record.noticeKeys) };
     // A message appended just before a crash, whose snapshot update was lost, still counts:
@@ -469,7 +469,13 @@ export function createStandaloneSessionStore(options: {
     sessions.set(session.sessionId, session);
     for (const role of ROLES) if (typeof session.auth[role] === "string") tokens.set(session.auth[role], { sessionId: session.sessionId, role });
     if (session.invitation) invitations.set(session.invitation.digest, { sessionId: session.sessionId, expiresAtMs: session.invitation.expiresAtMs });
-    if (session.pendingClosure) pendingClosures.set(session.sessionId, session.pendingClosure);
+    if (session.pendingClosure) {
+      // A pin may be on the ledger unless a file this build wrote says its write was never
+      // sent: older builds persisted the pin only after anchoring began (no marker), and a
+      // .bak is a snapshot older than the last write, so either counts as attempted.
+      if (session.pendingClosureWriteAttempted !== false || fromBackup) session.pendingClosureWriteAttempted = true;
+      pendingClosures.set(session.sessionId, session.pendingClosure);
+    }
   }
 
   if (sessionDir !== undefined) {
@@ -483,14 +489,17 @@ export function createStandaloneSessionStore(options: {
       }
     }
     const records: any[] = [];
+    const fromBackup = new Set<string>();
     let restoredBytes = 0;
     const started = Date.now();
     for (const sessionId of ids) {
       try {
         const main = join(sessionDir, `${sessionId}.json`);
         restoredBytes += existsSync(main) ? statSync(main).size : 0;
-        const record = sessionFile(sessionId)!.load();
+        const file = sessionFile(sessionId)!;
+        const record = file.load();
         if (record !== undefined && record.sessionId === sessionId) records.push(record);
+        if (file.loadedFromBackup) fromBackup.add(sessionId);
       } catch (error) {
         // One unreadable session never takes the others down; it stays on disk for an operator.
         if (!(error instanceof DurableStateError)) throw error;
@@ -508,7 +517,7 @@ export function createStandaloneSessionStore(options: {
     }
     for (const record of kept) {
       try {
-        restoreSession(record);
+        restoreSession(record, fromBackup.has(record.sessionId));
       } catch (error) {
         if (!(error instanceof DurableStateError)) throw error;
         console.error(JSON.stringify({ event: "handshake_state_session_unreadable", sessionId: record.sessionId }));

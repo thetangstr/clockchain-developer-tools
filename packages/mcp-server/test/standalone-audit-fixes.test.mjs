@@ -10,6 +10,11 @@ import { StandaloneAdmissionError } from "../dist/standalone-handshake/session-s
 import { ReservedReferenceError, guardReservedReferences, registerTools } from "../dist/tools.js";
 import { validTerms } from "./helpers/standalone-fixtures.mjs";
 import { harness, openedSession } from "./helpers/standalone-harness.mjs";
+import { recoverLocally } from "./helpers/standalone-signer.mjs";
+import { createStandaloneCoordinator } from "../dist/standalone-handshake/coordinator.js";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 async function refusal(promise) {
   try {
@@ -500,3 +505,54 @@ test("a stall on an open channel is anchored from handshake_status too", async (
   assert.equal((await h.instance.invoke("handshake_status", { access: a })).stage, "stalled");
   assert.equal(underReference(h, `standalone-handshake-v1:${status.sessionId}:closure-stalled`).length, 1);
 });
+
+// ---- pins restored from files that carry no write-attempted marker ---------------------------------
+
+// A close whose first :closure write times out client-side (and commits later), on a coordinator
+// that persists to `dir`; then the process stops without flushing anything else.
+async function closeTimedOutThenCrash(dir) {
+  const h = harness({ coordinator: { stateDir: dir, coalesceMs: 5 } });
+  const { a, b } = await openedSession(h);
+  const sessionId = (await h.instance.invoke("handshake_status", { access: a })).sessionId;
+  const log = h.ledger.log;
+  const late = [];
+  h.ledger.log = async (entry) => {
+    if (entry.assetReferenceId.endsWith(":closure") && late.length === 0) {
+      late.push(entry);
+      throw new Error("log timed out");
+    }
+    return log(entry);
+  };
+  await assert.rejects(h.instance.invoke("channel_close", { access: a }), /log timed out/);
+  h.instance.discard();
+  h.ledger.log = log;
+  const file = join(dir, "sessions", `${sessionId}.json`);
+  const restart = () => createStandaloneCoordinator({ client: h.ledger, now: () => 1_750_000_000_000, recoverEip191Address: recoverLocally, resolveIdentity: async () => true, nextPollMs: 5, stateDir: dir });
+  return { h, a, b, sessionId, file, late, log, restart };
+}
+
+for (const variant of ["a session file from a build without the marker", "a pin restored from the .bak copy"]) {
+  test(`${variant} counts the pending close as write-attempted: a revoke finishes it`, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "standalone-legacy-pin-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const { h, b, sessionId, file, late, log, restart } = await closeTimedOutThenCrash(dir);
+    const doc = JSON.parse(readFileSync(file, "utf8"));
+    assert.equal(doc.value.pendingClosureWriteAttempted, true);
+    if (variant.includes(".bak")) {
+      // The main file is unreadable; the previous snapshot (pin set, marker not yet) is used.
+      doc.value.pendingClosureWriteAttempted = false;
+      writeFileSync(`${file}.bak`, JSON.stringify(doc) + "\n", { mode: 0o600 });
+      writeFileSync(file, "{ torn", { mode: 0o600 });
+    } else {
+      delete doc.value.pendingClosureWriteAttempted;
+      writeFileSync(file, JSON.stringify(doc) + "\n", { mode: 0o600 });
+    }
+    const restarted = restart();
+    t.after(() => restarted.discard());
+    const result = await restarted.invoke("channel_revoke", { access: b });
+    assert.equal(result.outcome, "closed", "the attempted close is finished, not replaced");
+    for (const entry of late) await log(entry); // the first write commits late
+    const digests = new Set([...h.ledger.entries.values()].filter((entry) => entry.assetReferenceId === `standalone-handshake-v1:${sessionId}:closure`).map((entry) => entry.assetHash));
+    assert.deepEqual([...digests], [result.closureAnchor.digest]);
+  });
+}
