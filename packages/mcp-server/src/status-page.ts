@@ -1,10 +1,11 @@
+import { SITE_LOGO, SITE_NAV, SITE_THEME_LINKS } from "./site-chrome.js";
 // Public status page renderer: GET /status serves live-computed HTML (people),
 // GET /status.json serves the same report as JSON (agents/monitoring). Same
 // stylesheet and chrome as the landing/SOP pages. The page is generated per
 // request from the cached StatusReport — every number carries its observation
 // time, and the observation window is labeled honestly ("since process start").
 import { NETWORK_LABEL } from "./network.js";
-import { BASE_CSS, LOGO_SVG, SUBSTRATE_LABEL } from "./landing.js";
+import { BASE_CSS, SUBSTRATE_LABEL } from "./landing.js";
 import type { ComponentState, OverallState, StatusReport } from "./status.js";
 
 const esc = (s: string) =>
@@ -22,11 +23,11 @@ const CSS = `
   .banner .dot { width: 14px; height: 14px; border-radius: 50%; flex: none; }
   .banner h1 { font-size: 24px; margin: 0; font-weight: 600; }
   .banner .ts { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--fg-3); text-align: right; }
-  .b-operational { background: var(--green-soft); border-color: #bfe6cf; }
+  .b-operational { background: var(--green-soft); border-color: var(--accent-line); }
   .b-operational .dot { background: var(--green); }
-  .b-degraded { background: #fef8e6; border-color: #f0d98c; }
+  .b-degraded { background: color-mix(in oklab, #d9a514 10%, var(--surface)); border-color: color-mix(in oklab, #d9a514 35%, var(--surface)); }
   .b-degraded .dot { background: #d9a514; }
-  .b-outage { background: #fef3f2; border-color: #f3c2bb; }
+  .b-outage { background: color-mix(in oklab, #e5484d 10%, var(--surface)); border-color: color-mix(in oklab, #e5484d 35%, var(--surface)); }
   .b-outage .dot { background: #b42318; }
   .st-table { width: 100%; border-collapse: collapse; max-width: 880px; margin: 0 auto; font-size: 14px; }
   .st-table th { text-align: left; font-family: var(--mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--fg-3); border-bottom: 2px solid var(--line); padding: 8px 10px 8px 0; }
@@ -130,30 +131,29 @@ export function renderStatusPage(r: StatusReport): string {
     : `<p class="st-note">No HTTP traffic observed since process start — aggregates appear here as requests arrive.</p>`;
 
   return `<!doctype html>
-<html lang="en">
+<html lang="en" data-variant="daylight">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Clockchain Status — MCP + Agent Handshake</title>
 <meta name="description" content="Live operational status for the Clockchain MCP host and Agent Handshake surface — dependency probes, pool participation, and the last verified handshake." />
 <meta http-equiv="refresh" content="60" />
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+${SITE_THEME_LINKS}
 <style>
 ${BASE_CSS}
 ${CSS}</style>
 </head>
 <body>
-<nav><div class="wrap nav-in">
-  <div class="nav-left"><a class="brand" href="/">${LOGO_SVG}Clockchain</a><span class="tnet">${NETWORK_LABEL}</span></div>
-  <div class="nav-links">
+${SITE_NAV}
+<div class="cc-product"><div class="cc-product-inner">
+  <a class="cc-product-name" href="/">Status</a><span class="cc-product-label">${NETWORK_LABEL}</span>
+  <nav class="cc-product-links" aria-label="Status">
     <a href="/">Overview</a>
     <a href="/clock-tools">Clock tools</a>
     <a href="/handshake/sop">Handshake SOP</a>
     <a href="/status.json">status.json</a>
-  </div>
-</div></nav>
+  </nav>
+</div></div>
 
 <div class="banner b-${r.overall}">
   <span class="dot"></span>
@@ -206,7 +206,7 @@ long-term history is fabricated. Anchored on the ${SUBSTRATE_LABEL}.</p>
 
 <footer><div class="wrap">
   <div class="foot-row">
-    <a class="brand" href="/">${LOGO_SVG}Clockchain</a>
+    <a class="cc-brand" href="/">${SITE_LOGO}</a>
     <div class="foot-links">
       <a href="/">Overview</a>
       <a href="/handshake/sop">Handshake SOP</a>

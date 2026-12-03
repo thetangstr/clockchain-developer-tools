@@ -14,23 +14,31 @@ import { buildServer } from "./server.js";
 import { createLogBudget } from "./budget.js";
 import { LANDING_HTML, INSTALL_TXT, MCP_MANIFEST } from "./landing.js";
 import { installTxtWithShadow, manifestWithShadow } from "./shadow/discovery.js";
+import { SITE_NAV, SITE_THEME_LINKS } from "./site-chrome.js";
 
 // The landing page's demo video + poster, served same-origin from the image
 // (packages/mcp-server/assets, copied by the Dockerfile). They used to hot-link a
 // Vercel deploy that later went 403, which left the demo frame blank. Read once
 // at boot; a missing file is a 404, never a crash.
 const PUBLIC_ASSETS: Record<string, { type: string; body: Buffer | null }> = Object.fromEntries(
-  ([["mcp-demo.mp4", "video/mp4"], ["mcp-demo-poster.png", "image/png"]] as const).map(([name, type]) => {
+  ([
+    ["mcp-demo.mp4", "video/mp4"], ["mcp-demo-poster.png", "image/png"],
+    ["clockchain-logo-full.png", "image/png"],
+    ["clockchain-theme-v1.css", "text/css; charset=utf-8"],
+    ["clockchain-theme-v1.js", "text/javascript; charset=utf-8"],
+    ["fonts/inter-latin-v20.woff2", "font/woff2"],
+    ["fonts/jetbrains-mono-latin-v24.woff2", "font/woff2"],
+  ] as const).map(([name, type]) => {
     let body: Buffer | null = null;
     try { body = readFileSync(new URL(`../assets/${name}`, import.meta.url)); } catch { body = null; }
-    return [`/assets/${name}`, { type, body }];
+    return [`/assets/${name.replace(/^fonts\//, "")}`, { type, body }];
   }),
 );
 
 // The Shadow design-partner kit (assets/shadow-kit), served at /shadow/kit/ while Shadow is on. A fixed list, read
 // once at boot like the landing media; nothing else under that folder is reachable.
 const KIT_PREFIX = "/shadow/kit/";
-const KIT_HTML_CSP = "default-src 'self'; script-src 'self' 'unsafe-inline' https://assets.calendly.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self'; media-src 'self'; frame-src https://calendly.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const KIT_HTML_CSP = "default-src 'self'; script-src 'self' 'unsafe-inline' https://assets.calendly.com; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self'; media-src 'self'; frame-src https://calendly.com; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const KIT_FILES: Record<string, { type: string; body: Buffer | null }> = Object.fromEntries(
   ([
     ["index.html", "text/html; charset=utf-8"], ["quickstart.html", "text/html; charset=utf-8"],
@@ -39,7 +47,14 @@ const KIT_FILES: Record<string, { type: string; body: Buffer | null }> = Object.
     ["assets/shadow-promo.mp4", "video/mp4"], ["assets/shadow-promo-poster.jpg", "image/jpeg"],
   ] as const).map(([name, type]) => {
     let body: Buffer | null = null;
-    try { body = readFileSync(new URL(`../assets/shadow-kit/${name}`, import.meta.url)); } catch { body = null; }
+    try {
+      body = readFileSync(new URL(`../assets/shadow-kit/${name}`, import.meta.url));
+      if (type.startsWith("text/html")) {
+        body = Buffer.from(body.toString("utf8")
+          .replace("<!-- CLOCKCHAIN_THEME -->", SITE_THEME_LINKS)
+          .replace("<!-- CLOCKCHAIN_NAV -->", SITE_NAV));
+      }
+    } catch { body = null; }
     return [`${KIT_PREFIX}${name}`, { type, body }];
   }),
 );
