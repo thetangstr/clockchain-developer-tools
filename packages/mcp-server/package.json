@@ -49,9 +49,9 @@
     "@clockchain/clock-sdk": "0.1.0",
     "@clockchain/core": "0.1.0",
     "@clockchain/keeper": "0.1.0",
-    "@modelcontextprotocol/sdk": "1.30.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@noble/hashes": "1.8.0",
-    "zod": "^3.24"
+    "zod": "^4.6.7"
   },
   "engines": {
     "node": ">=18"

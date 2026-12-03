@@ -4,6 +4,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerTools } from "../dist/tools.js";
 import { __resetSharedLogBudget } from "../dist/budget.js";
 import { __resetIdempotency } from "../dist/idempotency.js";
@@ -365,16 +368,19 @@ test("mint_identity hashes the same document whether passed as an object or a JS
   assert.notEqual(JSON.parse(textOf(empty)).docHash, JSON.parse(textOf(a)).docHash, "an empty document is a different identity");
 });
 
-test("free-form object arguments are published as object-or-string unions (survive Hermes/Nova)", async () => {
-  const { zodToJsonSchema } = await import("zod-to-json-schema");
-  const { z } = await import("zod");
-  const metas = {};
-  registerTools({ registerTool: (name, cfg) => { metas[name] = cfg; } }, cfg);
+test("free-form object arguments are published as object-or-string unions (survive Hermes/Nova)", async (t) => {
+  const server = new McpServer({ name: "test", version: "1" });
+  registerTools(server, cfg);
+  const client = new Client({ name: "test-client", version: "1" });
+  const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+  t.after(() => Promise.all([client.close(), server.close()]));
+  await server.connect(serverSide);
+  await client.connect(clientSide);
+  const { tools } = await client.listTools();
   const expect = { attest_action: ["inputs", "outputs"], verify_receipt: ["receipt"], complete_attestation: ["receipt"], verify_package: ["package"], mint_identity: ["document"] };
   for (const [tool, args] of Object.entries(expect)) {
     for (const arg of args) {
-      // Convert the whole input object the way the SDK publishes it (tools/list).
-      const js = zodToJsonSchema(z.object(metas[tool].inputSchema)).properties[arg];
+      const js = tools.find((entry) => entry.name === tool).inputSchema.properties[arg];
       const branches = js.anyOf ?? js.oneOf ?? [];
       assert.ok(branches.some((b) => b.type === "object"), `${tool}.${arg} needs an object branch: ${JSON.stringify(js)}`);
       assert.ok(branches.some((b) => b.type === "string"), `${tool}.${arg} needs a string branch: ${JSON.stringify(js)}`);

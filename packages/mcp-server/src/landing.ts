@@ -75,8 +75,9 @@ TWO-PERSON STAKEHOLDER HANDSHAKE — separate public surface:
   Manifest: https://mcp.clockchain.network/.well-known/agent-handshake.json
   Operator SOP: https://mcp.clockchain.network/handshake/sop.txt
   This surface has exactly eight handshake tools. It uses single-use invitations
-  and role capabilities, not an MCP token or Clockchain API key. Party keys and
-  signatures stay local in Codex or Claude Code.
+  and role capabilities, not an MCP token or Clockchain API key. Signing keys
+  stay local in Codex or Claude Code. Follow the operator SOP to configure
+  the reviewed local adapter and operator-approved terms file for each role.
 
 AUTH — pick ONE (using the wrong header is the #1 cause of a 401):
 ${FREE_TOKENS ? `  (a) ${ON_MAINNET ? "Trial token (shared pool)" : "Testnet token (shared testnet pool)"} — get one INSTANTLY, no signup:
@@ -428,7 +429,7 @@ ${SITE_NAV}
       <div class="i">Agent Handshake</div><h3>Prove control, mutually signed</h3>
       <p>The two-person stakeholder handshake: single-use invitations, role-scoped capabilities, and a pinned local helper. The result is a VERIFIED certificate both sides can hold up to anyone.</p>
       <p class="hint">Exactly eight tools · protocol clockchain.agent-handshake/v2 · <a href="/handshake/sop" style="color:var(--green);font-weight:600">Read the operator SOP →</a></p>
-      <div class="code" style="margin-top:16px"><button class="cpy" onclick="copyEl(this)">Copy</button><pre><code id="agentHandshakeCmd">claude mcp add clockchain-handshake --transport http https://mcp.clockchain.network/next/handshake/mcp</code></pre></div>
+      <p>Configure the local signer with the exact terms each operator approved before creating or claiming an invitation.</p>
     </div>
   </div>
 </div></section>

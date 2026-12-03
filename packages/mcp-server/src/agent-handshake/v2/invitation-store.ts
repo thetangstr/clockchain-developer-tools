@@ -481,6 +481,17 @@ export function createV2InvitationService(options: {
     async claimed(input: { jti: string }): Promise<boolean> {
       return (await options.store.get(input.jti))?.claim != null;
     },
+    async preview(invitation: string) {
+      const { jti } = readV2RoleAccessPayload(invitation);
+      const stored = await options.store.get(jti);
+      if (!stored?.metadata || stored.claim !== null || !sameDigest(digest(invitation), stored.invitationDigest)) unavailable();
+      verifyV2RoleAccess(invitation, {
+        keys: options.verificationKeys, nowMs: nowMs(), expectedSessionId: stored.sessionId,
+        expectedRole: "responder", expectedStatementDigest: stored.statementDigest,
+        expectedExpMs: stored.expMs, requiredTool: "agent_handshake_accept_invitation",
+      });
+      return { sessionId: stored.sessionId, terms: stored.metadata.terms, invitationExpiresAtMs: stored.expMs };
+    },
     async accept(input: { invitation: string; sessionId?: string; statementDigest?: string; expMs?: string | number; acceptanceIdempotencyKey?: string }) {
       const untrusted = readV2RoleAccessPayload(input.invitation);
       const stored = await options.store.get(untrusted.jti);

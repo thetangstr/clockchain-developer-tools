@@ -1064,8 +1064,7 @@ function servedDef(def: ContractToolDef, features: ContractFeatures): ContractTo
       if (features[f] !== true) for (const k of keys) drop.add(k);
     }
     if (drop.size > 0) {
-      const schema: z.ZodRawShape = {};
-      for (const [k, v] of Object.entries(def.schema)) if (!drop.has(k)) schema[k] = v;
+      const schema = Object.fromEntries(Object.entries(def.schema).filter(([key]) => !drop.has(key)));
       out = Object.freeze({ ...def, schema });
     }
   }

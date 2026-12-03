@@ -2153,15 +2153,19 @@ export function registerTools(
   // ===== GENERIC TWO-STAKEHOLDER HANDSHAKE MCP =====
   // Additive to the bilateral authorization namespace. These tools bind a
   // shared statement and never translate it into invoice or transfer terms.
+  // Keep the v1 wire contract while preserving its behavior of stripping extra
+  // arguments at parse time. Zod 4 omits this keyword for input by default.
+  const v1Input = <T extends z.ZodRawShape>(shape: T) =>
+    z.object(shape).meta({ additionalProperties: false });
   server.registerTool(
     "agent_handshake_invite",
     {
       title: "Invite a responder to a stakeholder handshake",
       description:
         "Create one single-use Responder invitation bound to the current session and the exact shared statement.",
-      inputSchema: {
+      inputSchema: v1Input({
         terms: agentHandshakeTermsSchema,
-      },
+      }),
     },
     async ({ terms }) =>
       run("agent_handshake_invite", () =>
@@ -2174,9 +2178,9 @@ export function registerTools(
     {
       title: "Read stakeholder handshake status",
       description: "Read generic two-stakeholder handshake progress for this independently authenticated agent.",
-      inputSchema: {
+      inputSchema: v1Input({
         sessionId: z.string().optional().describe("Optional generic handshake session id."),
-      },
+      }),
     },
     async ({ sessionId }) =>
       run("agent_handshake_status", () => agentHandshakeCoordinator().status(sessionId)),
@@ -2188,11 +2192,11 @@ export function registerTools(
       title: "Join a stakeholder handshake",
       description:
         "Join as Initiator or Responder and independently pin the exact shared statement, reference, and validity window.",
-      inputSchema: {
+      inputSchema: v1Input({
         role: agentHandshakeRoleSchema,
         invitationId: handshakeInvitationIdSchema,
         terms: agentHandshakeTermsSchema,
-      },
+      }),
     },
     async ({ role, invitationId, terms }) =>
       run("agent_handshake_join", () =>
@@ -2209,11 +2213,11 @@ export function registerTools(
     {
       title: "Get next stakeholder handshake action",
       description: "Return the next generic handshake action or exact public bytes that this local stakeholder must sign.",
-      inputSchema: {
+      inputSchema: v1Input({
         sessionId: z.string().describe("Generic handshake session id."),
         role: agentHandshakeRoleSchema,
         signingEncoding: signingEncodingSchema,
-      },
+      }),
     },
     async ({ sessionId, role, signingEncoding }) =>
       run("agent_handshake_next", () =>
@@ -2230,11 +2234,11 @@ export function registerTools(
     {
       title: "Submit a stakeholder handshake signature",
       description: "Submit only the caller-produced public EIP-191 signature for the pending generic handshake action.",
-      inputSchema: {
+      inputSchema: v1Input({
         sessionId: z.string().describe("Generic handshake session id."),
         role: agentHandshakeRoleSchema,
         signatureHex: z.string().regex(/^0x[0-9a-f]{130}$/).describe("Caller-produced EIP-191 signature hex."),
-      },
+      }),
     },
     async ({ sessionId, role, signatureHex }) =>
       run("agent_handshake_submit", () =>
@@ -2251,9 +2255,9 @@ export function registerTools(
     {
       title: "Get verified stakeholder handshake certificate",
       description: "Fetch the generic signed result after both independent stakeholder evidence packages verify.",
-      inputSchema: {
+      inputSchema: v1Input({
         sessionId: z.string().describe("Generic handshake session id."),
-      },
+      }),
     },
     async ({ sessionId }) =>
       run("agent_handshake_get_certificate", () =>

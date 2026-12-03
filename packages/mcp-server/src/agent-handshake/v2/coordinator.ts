@@ -48,6 +48,7 @@ type SigningOperation = "identity_claim" | "proposal" | "acceptance" | "evidence
 type PendingSigning = { operation: SigningOperation; payload: JsonObject; proposalEnvelope?: JsonObject };
 type InvitationService = Readonly<{
   create(input: { sessionId: string; statementDigest: string; nbfMs: string | number; expMs: string | number; invitationExpMs?: string | number; metadata?: V2InvitationMetadata; commitGuard?: () => boolean }): Promise<{ initiatorAccess: string; responderInvitation: string }>;
+  preview(invitation: string): Promise<{ sessionId: string; terms: Readonly<Record<string, unknown>>; invitationExpiresAtMs: string }>;
   accept(input: { invitation: string; acceptanceIdempotencyKey?: string }): Promise<{ claimedAtMs: string | null; responderAccess: string; metadata: V2InvitationMetadata | null; claim: V2InvitationClaim | null }>;
   advanceClaim(input: { claim: V2InvitationClaim; phase: ClaimPhase; completedAtMs?: string }): Promise<{ claim: V2InvitationClaim | null }>;
   // Whether the store holds a claim for the invitation with this jti.
@@ -1757,7 +1758,10 @@ export function createV2Coordinator(options: {
       if (name === "agent_handshake_invite") return this.invite(args);
       if (name === "agent_handshake_accept_invitation") return this.acceptInvitation(args.invitation, typeof args.acceptanceIdempotencyKey === "string" ? args.acceptanceIdempotencyKey : undefined);
       if (name === "agent_handshake_join") return this.join(args as any);
-      if (name === "agent_handshake_status") return this.status(args as any);
+      if (name === "agent_handshake_status") {
+        if (typeof args.invitation === "string" && args.access === undefined) return options.invitationService.preview(args.invitation);
+        return this.status(args as any);
+      }
       if (name === "agent_handshake_next") return this.next(args as any);
       if (name === "agent_handshake_submit_checkpoint") return this.submitCheckpoint(args as any);
       if (name === "agent_handshake_submit") return this.submit(args as any);

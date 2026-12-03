@@ -9,6 +9,7 @@
   "scripts": {
     "build": "npm run build --workspaces --if-present",
     "test": "npm run test --workspaces --if-present && node --test infra/test/*.test.mjs",
+    "check:mcp-dependencies": "npm audit --workspace=packages/mcp-server --omit=dev --audit-level=low",
     "check:skill": "node skills/check-skill-drift.mjs",
     "clean": "rm -rf packages/*/dist packages/*/*.tsbuildinfo"
   },
@@ -18,5 +19,10 @@
   },
   "engines": {
     "node": ">=18"
+  },
+  "overrides": {
+    "viem": {
+      "ws": "8.23.1"
+    }
   }
 }
