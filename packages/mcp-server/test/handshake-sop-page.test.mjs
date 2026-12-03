@@ -23,6 +23,38 @@ test("the SOP names the production endpoint, manifest, and helper release in bot
   }
 });
 
+// Minimal TOML check for the Codex blocks: every line from an [mcp_servers.*]
+// header to the end of its block is a header alone or one `key = value`, so a
+// one-line `[table] key = v ...` (invalid TOML) fails. Returns the tables.
+function codexTomlTables(body) {
+  const lines = body.replace(/<button[^>]*>[\s\S]*?<\/button>/g, "").replace(/<[^>]+>/g, "\n").split("\n").map((line) => line.trim());
+  const tables = {};
+  let current = null;
+  for (const line of lines) {
+    if (line.includes("[mcp_servers.")) {
+      const header = line.match(/^\[(mcp_servers\.[A-Za-z0-9_.-]+)\]$/);
+      assert.ok(header, `a TOML table header stands alone on its line: ${line}`);
+      current = tables[header[1]] = {};
+      continue;
+    }
+    if (current === null) continue;
+    const pair = line.match(/^([A-Za-z0-9_-]+) = ("[^"]*"|\[(?:"[^"]*"(?:, )?)*\])$/);
+    if (!pair) { current = null; continue; }
+    current[pair[1]] = JSON.parse(pair[2]);
+  }
+  return tables;
+}
+
+test("the SOP's Codex config.toml blocks are valid TOML and approve authorize_local_action", () => {
+  for (const body of [HANDSHAKE_SOP_HTML, HANDSHAKE_SOP_TXT]) {
+    const tables = codexTomlTables(body);
+    assert.deepEqual(tables["mcp_servers.clockchain-local-adapter"], { command: "npx", args: ["-y", "@d4d.group/local-adapter"] });
+    // Without it Codex refuses authorize_local_action under approval_policy="never".
+    assert.deepEqual(tables["mcp_servers.clockchain-local-adapter.tools.authorize_local_action"], { approval_mode: "approve" });
+    assert.deepEqual(tables["mcp_servers.clockchain-handshake"], { url: ENDPOINT });
+  }
+});
+
 test("the SOP gives Codex a config.toml entry for when codex mcp add hangs on OAuth", () => {
   for (const body of [HANDSHAKE_SOP_HTML, HANDSHAKE_SOP_TXT]) {
     assert.match(body, /codex mcp add[\s\S]*hangs[\s\S]*OAuth[\s\S]*~\/\.codex\/config\.toml/);
