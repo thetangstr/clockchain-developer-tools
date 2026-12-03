@@ -251,8 +251,7 @@ code() { curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$@"; }
 INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"deploy-box","version":"0"}}}'
 H=$(code "$BASE_URL/health"); echo "health $H"; [[ "$H" == 200 ]]
 M=$(code "$BASE_URL/.well-known/agent-handshake.json"); echo "handshake manifest $M"; [[ "$M" == 200 ]]
-# /handshake/mcp and /next/handshake/mcp both serve the deployed build (Caddyfile); the frozen
-# 2.1.6 ACM4 instance stays at /acm4/*.
+# /handshake/mcp and /next/handshake/mcp both serve the deployed build (Caddyfile).
 HS=$(code -X POST "$BASE_URL/next/handshake/mcp" -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d "$INIT"); echo "handshake initialize /next/handshake/mcp (no creds) $HS"; [[ "$HS" == 200 ]]
 HS2=$(code -X POST "$BASE_URL/handshake/mcp" -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d "$INIT"); echo "handshake initialize /handshake/mcp (no creds) $HS2"; [[ "$HS2" == 200 ]]
 A=$(code -X POST "$BASE_URL/mcp" -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d "$INIT"); echo "mcp without creds $A (expect 401)"; [[ "$A" == 401 ]]

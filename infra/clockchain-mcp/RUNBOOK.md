@@ -4,8 +4,8 @@ This deployment keeps the existing EC2, Docker Compose, and Caddy edge. Caddy is
 the only public ingress. The authenticated MCP remains at `/mcp`; the isolated
 eight-tool stakeholder handshake is at `/handshake/mcp`; `/health` stays public.
 `/handshake/mcp` and `/next/handshake/mcp` both route to this build (Caddyfile;
-the published endpoint is `/next/handshake/mcp`). The frozen 2.1.6 ACM4 demo
-instance stays reachable at `/acm4/*` for rollback.
+the published endpoint is `/next/handshake/mcp`). Caddy retains the legacy `/acm4/*` route. Its 2.1.6
+demo backend is retired. To recover a release, follow the Rollback procedure below.
 
 ## Required SSM parameters
 
@@ -196,7 +196,7 @@ GET https://mcp.clockchain.network/health                         -> 200
 GET https://mcp-aws.clockchain.network/health                     -> 200
 GET https://mcp.clockchain.network/.well-known/agent-handshake.json -> 200 and the approved release pin
 POST https://mcp.clockchain.network/handshake/mcp                 -> MCP initialize on the current build (no creds)
-POST https://mcp.clockchain.network/next/handshake/mcp            -> MCP initialize on the current build (no creds); the frozen 2.1.6 instance is at /acm4/*
+POST https://mcp.clockchain.network/next/handshake/mcp            -> MCP initialize on the current build (no creds)
 POST https://mcp.clockchain.network/mcp                           -> still requires authenticated MCP credentials
 ```
 
