@@ -81,7 +81,17 @@ test("public initialization leads with the immutable local-authority boundary", 
   assert.ok(instructions.indexOf("ADAPTER ASSET PATH") < instructions.indexOf("PORTABLE FALLBACK"), "adapter path precedes the portable fallback");
   assert.match(instructions, /adapter asset path \(default\).*one-time install.*digest-pinned.*re-verif.*every call/is);
   assert.ok(instructions.includes("claude mcp add clockchain-local-adapter -- npx -y @d4d.group/local-adapter"));
-  assert.ok(instructions.includes('[mcp_servers.clockchain-local-adapter] command = "npx" args = ["-y", "@d4d.group/local-adapter"]'));
+  // The Codex entry is valid multi-line TOML (one header or key per line) and
+  // carries the approval table Codex needs under approval_policy="never".
+  assert.ok(instructions.includes([
+    "[mcp_servers.clockchain-local-adapter]",
+    'command = "npx"',
+    'args = ["-y", "@d4d.group/local-adapter"]',
+    "[mcp_servers.clockchain-local-adapter.tools.authorize_local_action]",
+    'approval_mode = "approve"',
+  ].join("\n")));
+  assert.match(instructions, /approval_mode = "approve"\n[^\n]*without it Codex refuses authorize_local_action under approval_policy="never"/);
+  assert.doesNotMatch(instructions, /\[mcp_servers\.[^\]\n]+\][^\S\n]*\S/, "no TOML table header shares its line");
   assert.match(instructions, /localAction carries approvalTool.*helperStep\.approvalTool.*once per step.*zero-input.*mcp__clockchain-local-adapter__authorize_local_action.*never run helperStep\.shellCommand when approvalTool is available/is);
   assert.match(instructions, /zero Bash commands for local actions/is);
   assert.match(instructions, /ask the operator to install the adapter rather than falling back silently/is);
