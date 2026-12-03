@@ -492,3 +492,22 @@ test("an unparseable open-anchor block time fails transiently and the retry succ
   assert.equal(receipt.openedAtMs, String(Date.parse(FAKE_BLOCK_TIME)));
   assert.equal(receipt.anchors.length, 3);
 });
+
+test("a duplicate consent_sign that resumes after consent completed returns the current stage and records nothing new", async () => {
+  const instance = coordinator();
+  const session = await openSession(instance);
+  const consent1 = await instance.invoke("consent_sign", { access: session.invite.initiatorAccess, signatureHex: SIG_INITIATOR });
+  assert.equal(consent1.stage, "consent_pending");
+  // Both responder calls pass the stage check before either commits (signature recovery is awaited).
+  const results = await Promise.all([
+    instance.invoke("consent_sign", { access: session.accept.responderAccess, signatureHex: SIG_RESPONDER }),
+    instance.invoke("consent_sign", { access: session.accept.responderAccess, signatureHex: SIG_RESPONDER }),
+  ]);
+  assert.deepEqual(results.map((result) => result.stage), ["consented", "consented"]);
+  assert.equal(results[0].consentDigest, results[1].consentDigest);
+  const events = instance.store.timeline(session.invite.sessionId).events;
+  assert.equal(events.filter((event) => event.type === "consent").length, 2);
+  // The session goes on as normal.
+  const receipt = await instance.invoke("channel_open", { access: session.invite.initiatorAccess });
+  assert.equal(receipt.anchors.length, 3);
+});

@@ -712,10 +712,14 @@ export function createStandaloneCoordinator(options: {
       // an illegal-transition error from setStage.
       refuseIfAbandoned(session.sessionId);
       const stage = store.batch(() => {
+        // A duplicate of this role's consent (e.g. a concurrent retry that resumed after the
+        // pair completed) changes nothing: it gets the current stage and records no event.
+        if (session.consents[role] === standaloneCanonicalRecord(consentRecord).digest) return session.stage;
         if (session.stage === "ready") store.setStage(session.sessionId, "consent_pending");
         store.setConsent(session.sessionId, role, standaloneCanonicalRecord(consentRecord).digest);
         store.appendEvent(session.sessionId, { type: "consent", role, consentDigest: standaloneCanonicalRecord(consentRecord).digest });
-        return store.bothConsented(session.sessionId) ? (store.setStage(session.sessionId, "consented"), "consented") : "consent_pending";
+        // Only the consent that completes the pair moves consent_pending to consented.
+        return store.bothConsented(session.sessionId) && session.stage === "consent_pending" ? (store.setStage(session.sessionId, "consented"), "consented") : session.stage;
       });
       return { sessionId: session.sessionId, role, stage, consentDigest: standaloneCanonicalRecord(consentRecord).digest };
     }
