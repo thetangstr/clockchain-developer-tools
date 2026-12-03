@@ -14,7 +14,7 @@ import { createHoldRegistry, standaloneRequestContext } from "./long-poll.js";
 import { StandaloneAddressError, keyFingerprint, listenRecord, parseAddress, FINGERPRINT_HEX_LENGTH } from "./address.js";
 import { createMailboxStore, MailboxRefusal, MAILBOX_IDLE_TTL_MS, type MailboxInvitation } from "./mailbox-store.js";
 import { NOTICE_MIN_INTERVAL_MS, NOTICE_QUIET_MS, createStandaloneNotifier, type StandaloneNotifierOptions } from "./notify.js";
-import { STALL_AFTER_MS, pendingTurn } from "./turns.js";
+import { STALL_AFTER_MS, nextDeadline, pendingTurn } from "./turns.js";
 import {
   BUSY_RETRY_AFTER_MS,
   DEFAULT_NEXT_WAIT_MS,
@@ -195,7 +195,11 @@ export function createStandaloneCoordinator(options: {
   const resumeGapMs = options.resumeGapMs ?? RESUME_GAP_MS;
   const notifier = createStandaloneNotifier(options.webhooks ?? {});
   const notices = new Set<Promise<void>>();
-  const stallAnchoring = new Map<string, Promise<void>>();
+  const clockAnchoring = new Map<string, Promise<void>>();
+  // Closure work on one session (channel_close, channel_revoke, settling a pin whose deadline
+  // passed) runs one call at a time, so nothing decides about a pinned closure while its
+  // anchor is still being written.
+  const closing = new Map<string, Promise<void>>();
   // Facilitation time never fails a call: it falls back to the wall clock like housekeeping.
   const softNow = () => {
     try {
@@ -316,35 +320,105 @@ export function createStandaloneCoordinator(options: {
   }
 
   // F3 on an open channel: a stalled session's closure is anchored like channel_close's,
-  // with outcome "stalled" and byRole the party that missed its turn. closedAtMs is the
-  // deadline itself, so every retry anchors the byte-identical record. It uses its own
-  // reference so it can never collide with a close that was mid-flight at the deadline.
+  // with outcome "stalled" and byRole the party that missed its turn.
   async function anchorStall(session: any): Promise<void> {
     const stalled = session.stalled;
     if (session.stage !== "stalled" || stalled?.fromStage !== "open") return;
-    if (store.anchors(session.sessionId).some((anchor: any) => anchor.kind === "stall-closure")) return;
-    let inFlight = stallAnchoring.get(session.sessionId);
+    await anchorClockClosure(session, { kind: "stall-closure", reference: "closure-stalled", outcome: "stalled", byRole: stalled.role, atMs: stalled.atMs });
+  }
+
+  // An expired channel's closure (closure/v1 outcome "expired") is anchored the same way, at
+  // expiresAtMs and with no role: the clock ended it.
+  async function anchorExpiry(session: any): Promise<void> {
+    if (session.stage !== "expired") return;
+    await anchorClockClosure(session, { kind: "expiry-closure", reference: "closure-expired", outcome: "expired", byRole: null, atMs: session.expiresAtMs });
+  }
+
+  // closedAtMs is the deadline itself, so every retry anchors the byte-identical record. Each
+  // outcome has its own reference so it can never collide with a close that was mid-flight at
+  // the deadline. Concurrent callers share one in-flight anchor.
+  async function anchorClockClosure(session: any, ending: { kind: string; reference: string; outcome: string; byRole: string | null; atMs: number }): Promise<void> {
+    if (store.anchors(session.sessionId).some((anchor: any) => anchor.kind === ending.kind)) return;
+    let inFlight = clockAnchoring.get(session.sessionId);
     if (inFlight === undefined) {
       inFlight = (async () => {
         const record = normalizeStandaloneClosure({
           schema: "clockchain.standalone-handshake-closure/v1",
           protocol: STANDALONE_HANDSHAKE_PROTOCOL,
           sessionId: session.sessionId,
-          outcome: "stalled",
-          byRole: stalled.role,
-          closedAtMs: String(Math.floor(stalled.atMs)),
+          outcome: ending.outcome,
+          byRole: ending.byRole,
+          closedAtMs: String(Math.floor(ending.atMs)),
           externalBusinessActionPerformed: false,
         });
-        const anchor = await anchorStandalone(client, record, `standalone-handshake-v1:${session.sessionId}:closure-stalled`, true);
+        const anchor = await anchorStandalone(client, record, `standalone-handshake-v1:${session.sessionId}:${ending.reference}`, true);
         store.batch(() => {
-          store.addAnchors(session.sessionId, [{ kind: "stall-closure", ...anchor }]);
-          store.appendEvent(session.sessionId, { type: "close", outcome: "stalled", byRole: stalled.role, anchor: anchorSummary({ kind: "stall-closure", ...anchor }) });
+          store.addAnchors(session.sessionId, [{ kind: ending.kind, ...anchor }]);
+          store.appendEvent(session.sessionId, { type: "close", outcome: ending.outcome, ...(ending.byRole === null ? {} : { byRole: ending.byRole }), anchor: anchorSummary({ kind: ending.kind, ...anchor }) });
         });
       })();
-      stallAnchoring.set(session.sessionId, inFlight);
-      void inFlight.finally(() => stallAnchoring.delete(session.sessionId)).catch(() => undefined);
+      clockAnchoring.set(session.sessionId, inFlight);
+      void inFlight.finally(() => clockAnchoring.delete(session.sessionId)).catch(() => undefined);
     }
     await inFlight;
+  }
+
+  function serialClosure<T>(sessionId: string, work: () => Promise<T>): Promise<T> {
+    const run = (closing.get(sessionId) ?? Promise.resolve()).then(work);
+    const settled = run.then(() => undefined, () => undefined);
+    closing.set(sessionId, settled);
+    void settled.then(() => {
+      if (closing.get(sessionId) === settled) closing.delete(sessionId);
+    });
+    return run;
+  }
+
+  function closureReference(sessionId: string): string {
+    return `standalone-handshake-v1:${sessionId}:closure`;
+  }
+
+  // Whether a pinned closure's record is on the ledger already (e.g. an attempt that failed
+  // after its write landed). Reads only.
+  async function closureLanded(sessionId: string, record: Readonly<Record<string, any>>): Promise<boolean> {
+    const reference = closureReference(sessionId);
+    const digest = standaloneCanonicalRecord(record).digest;
+    const found = await client.searchAsset(reference);
+    return (Array.isArray(found) ? found : []).some((entry: any) => entry.assetReferenceId === reference && entry.assetHash === digest);
+  }
+
+  // Anchors a pinned closure (reusing its record if it already landed) and only then ends the
+  // channel with it, clearing the pin last.
+  async function commitClosure(sessionId: string, record: Readonly<Record<string, any>>): Promise<Record<string, unknown>> {
+    const outcome = record.outcome;
+    const role = record.byRole;
+    const anchor = await anchorStandalone(client, record, closureReference(sessionId), true);
+    store.batch(() => {
+      (outcome === "closed" ? store.closeChannel : store.revokeChannel).call(store, sessionId, role);
+      store.addAnchors(sessionId, [{ kind: outcome === "closed" ? "closure" : "revocation", ...anchor }]);
+      store.appendEvent(sessionId, { type: outcome === "closed" ? "close" : "revoke", byRole: role, anchor: anchorSummary({ kind: outcome === "closed" ? "closure" : "revocation", ...anchor }) });
+      store.clearPendingClosure(sessionId);
+    });
+    return { sessionId, outcome, byRole: role, closureAnchor: anchor };
+  }
+
+  // A pinned closure on an open channel whose clock deadline (expiry or a turn) has passed.
+  function pinDue(sessionId: string): boolean {
+    const session = store.getSession(sessionId);
+    if (store.pendingClosure(sessionId) === undefined || session === undefined || session.stage !== "open") return false;
+    const deadline = nextDeadline(session);
+    return deadline !== undefined && now() >= deadline.atMs;
+  }
+
+  // A pinned closure holds the session's clock (session-store). Once the deadline it holds has
+  // passed, no new closure write starts: a pin whose record already reached the ledger
+  // completes (and wins), any other pin is dropped and the clock ends the session.
+  async function settleDuePin(sessionId: string): Promise<Record<string, unknown> | undefined> {
+    if (!pinDue(sessionId)) return undefined;
+    const pinned = store.pendingClosure(sessionId)!;
+    if (await closureLanded(sessionId, pinned)) return commitClosure(sessionId, pinned);
+    store.clearPendingClosure(sessionId);
+    store.getSession(sessionId);
+    return undefined;
   }
 
   async function dispatch(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -756,40 +830,39 @@ export function createStandaloneCoordinator(options: {
 
     if (name === "channel_close" || name === "channel_revoke") {
       const { session, role } = authedSession(args);
-      // Pre-touch: an expired channel was ended by the clock, so refuse before any ledger write.
-      const settledStage = store.getSession(session.sessionId)?.stage;
-      if (settledStage === "expired") throw new StandaloneAdmissionError("EXPIRED");
-      if (settledStage === "stalled") throw new StandaloneAdmissionError("STALLED");
-      // Only an open channel can be closed or revoked: refuse before pinning or anchoring, or a
-      // closure record lands on the ledger for a channel that never opened and its pin blocks
-      // the counterparty's own close later.
-      if (settledStage !== "open") throw new StandaloneAdmissionError("NOT_OPEN");
       const outcome = name === "channel_close" ? "closed" : "revoked";
-      // Peek-then-clear-late: the closure record is pinned in the store before anchoring and
-      // cleared only after the store mutation succeeds, so the pin survives anchor failures
-      // AND store-mutation failures and a retry re-anchors the byte-identical record. The
-      // candidate reuses the pinned closedAtMs while a like-for-like pin exists; a different
-      // outcome or role while pinned is refused by setPendingClosure (CLOSURE_PENDING) before
-      // the ledger is touched.
-      const pinned = store.pendingClosure(session.sessionId);
-      const closureRecord = normalizeStandaloneClosure({
-        schema: "clockchain.standalone-handshake-closure/v1",
-        protocol: STANDALONE_HANDSHAKE_PROTOCOL,
-        sessionId: session.sessionId,
-        outcome,
-        byRole: role,
-        closedAtMs: String(pinned?.closedAtMs ?? Math.floor(now())),
-        externalBusinessActionPerformed: false,
+      return serialClosure(session.sessionId, async () => {
+        // A pin whose deadline has passed is settled first; a like-for-like retry of it that
+        // turns out to have landed gets its result.
+        const settled = await settleDuePin(session.sessionId);
+        if (settled !== undefined && settled.outcome === outcome && settled.byRole === role) return settled;
+        // Pre-touch: an expired channel was ended by the clock, so refuse before any ledger write.
+        const settledStage = store.getSession(session.sessionId)?.stage;
+        if (settledStage === "expired") throw new StandaloneAdmissionError("EXPIRED");
+        if (settledStage === "stalled") throw new StandaloneAdmissionError("STALLED");
+        // Only an open channel can be closed or revoked: refuse before pinning or anchoring, or a
+        // closure record lands on the ledger for a channel that never opened and its pin blocks
+        // the counterparty's own close later.
+        if (settledStage !== "open") throw new StandaloneAdmissionError("NOT_OPEN");
+        // Peek-then-clear-late: the closure record is pinned in the store before anchoring and
+        // cleared only after the store mutation succeeds, so the pin survives anchor failures
+        // AND store-mutation failures and a retry re-anchors the byte-identical record. The
+        // candidate reuses the pinned closedAtMs while a like-for-like pin exists; a different
+        // outcome or role while pinned is refused by setPendingClosure (CLOSURE_PENDING) before
+        // the ledger is touched.
+        const pinned = store.pendingClosure(session.sessionId);
+        const closureRecord = normalizeStandaloneClosure({
+          schema: "clockchain.standalone-handshake-closure/v1",
+          protocol: STANDALONE_HANDSHAKE_PROTOCOL,
+          sessionId: session.sessionId,
+          outcome,
+          byRole: role,
+          closedAtMs: String(pinned?.closedAtMs ?? Math.floor(now())),
+          externalBusinessActionPerformed: false,
+        });
+        store.setPendingClosure(session.sessionId, closureRecord);
+        return commitClosure(session.sessionId, closureRecord);
       });
-      store.setPendingClosure(session.sessionId, closureRecord);
-      const anchor = await anchorStandalone(client, closureRecord, `standalone-handshake-v1:${session.sessionId}:closure`, true);
-      store.batch(() => {
-        (outcome === "closed" ? store.closeChannel : store.revokeChannel).call(store, session.sessionId, role);
-        store.addAnchors(session.sessionId, [{ kind: outcome === "closed" ? "closure" : "revocation", ...anchor }]);
-        store.appendEvent(session.sessionId, { type: outcome === "closed" ? "close" : "revoke", byRole: role, anchor: anchorSummary({ kind: outcome === "closed" ? "closure" : "revocation", ...anchor }) });
-        store.clearPendingClosure(session.sessionId);
-      });
-      return { sessionId: session.sessionId, outcome, byRole: role, closureAnchor: anchor };
     }
 
     throw new StandaloneCoordinatorError(`Unknown tool ${name}.`);
@@ -903,10 +976,17 @@ export function createStandaloneCoordinator(options: {
     if (typeof args.access === "string" && args.access.startsWith("slt_")) return mailboxNext(args);
     const auth = authedSession(args);
     const { session, role, previousSeenAtMs, previousEventCount } = auth;
+    // A pinned closure whose deadline passed is settled before anything is reported.
+    if (pinDue(session.sessionId)) await serialClosure(session.sessionId, () => settleDuePin(session.sessionId));
     let result = await holdForNext(args, session, role);
     // F3: a stall on an open channel is anchored before either party is told it ended.
     if (result.action === "stalled" && session.stalled?.fromStage === "open" && !result.terminal.anchors.some((anchor: any) => anchor.kind === "stall-closure")) {
       await anchorStall(store.getSession(session.sessionId));
+      result = evaluateStandaloneNext({ store, session: store.getSession(session.sessionId), role, cursor: nextCursor(args.cursor), now, maxAttempts: READINESS_MAX_ATTEMPTS, nowMs: softNow(), stallAfterMs });
+    }
+    // Likewise an expired channel's closure is anchored before either party is told it ended.
+    if (result.action === "expired" && !result.terminal.anchors.some((anchor: any) => anchor.kind === "expiry-closure")) {
+      await anchorExpiry(store.getSession(session.sessionId));
       result = evaluateStandaloneNext({ store, session: store.getSession(session.sessionId), role, cursor: nextCursor(args.cursor), now, maxAttempts: READINESS_MAX_ATTEMPTS, nowMs: softNow(), stallAfterMs });
     }
     // F1: the first time a counterparty is reported silent on a turn, the timeline says so.

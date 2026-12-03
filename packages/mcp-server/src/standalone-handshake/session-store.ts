@@ -362,9 +362,11 @@ export function createStandaloneSessionStore(options: {
       return;
     }
     if (current < deadline.atMs) return;
-    // A closure pinned before the deadline wins: channel_close/revoke is mid-anchor, so the
-    // session completes as closed/revoked and never also stalls (one closure anchor only).
-    if (deadline.outcome === "stalled" && pendingClosures.has(session.sessionId)) return;
+    // A closure pinned before the deadline holds the clock: the session completes as
+    // closed/revoked if that closure reaches the ledger, and never also stalls or expires (one
+    // closure anchor only). The coordinator drops the pin once it knows the closure never
+    // landed (settleDuePin), and the clock then ends the session here.
+    if ((deadline.outcome === "stalled" || deadline.outcome === "expired") && pendingClosures.has(session.sessionId)) return;
     const fromStage = session.stage;
     if (deadline.outcome === "abandoned" && !ABANDONABLE_STAGES.has(fromStage)) return;
     markEnded(session);
