@@ -17,7 +17,7 @@ command = "${ADAPTER_BINARY}"
 CLOCKCHAIN_APPROVED_TERMS_FILE = "${POLICY_PATH}"
 [mcp_servers.clockchain-local-adapter.tools.authorize_local_action]
 approval_mode = "approve"`;
-const INSTALL_LOCKED = `In an operator-controlled Node 24 project select ${V2_ADAPTER_PACKAGE} with npm install --save-exact --package-lock-only ${V2_ADAPTER_PACKAGE}. Verify the locked registry artifact and its integrity against the reviewed release, commit the lockfile, then use npm ci. Set the command below to the absolute path of the installed node_modules/.bin/clockchain-local-adapter. Stop if the package integrity in your lockfile differs from the reviewed archive (sha512-2VLh/iH6HQUxhUWYnstdQl6QGCbNo3BCxilTZsh7OjY1OGPJmlYXQrsbHo5U8iKo/0GipUK6NuxnjBUi4FRdVQ==).`;
+const INSTALL_LOCKED = `In an operator-controlled Node 24 project create the lockfile with npm install --save-exact --package-lock-only --ignore-scripts ${V2_ADAPTER_PACKAGE}. Check its registry URL and integrity against the reviewed release (sha512-/Omda17wacjr9YFVCVPDd1wtEubptIdjc5AlW3pPB0XTquqdgJfigu0mXwJIiEKKyaFBgnhliDW1UpBqogMQ3Q==). Stop on any difference. Commit the reviewed lockfile, then install with npm ci --ignore-scripts and set the command below to the absolute path of node_modules/.bin/clockchain-local-adapter.`;
 const APPROVAL_EXAMPLE = JSON.stringify({
   role: "initiator",
   terms: {

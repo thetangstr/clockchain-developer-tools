@@ -177,7 +177,7 @@ test("the operator guide includes a parseable approval file and permissions for 
 });
 
 test("operators can check the signer lockfile against the reviewed 2.1.12 archive", () => {
-  const reviewed = "sha512-2VLh/iH6HQUxhUWYnstdQl6QGCbNo3BCxilTZsh7OjY1OGPJmlYXQrsbHo5U8iKo/0GipUK6NuxnjBUi4FRdVQ==";
+  const reviewed = "sha512-/Omda17wacjr9YFVCVPDd1wtEubptIdjc5AlW3pPB0XTquqdgJfigu0mXwJIiEKKyaFBgnhliDW1UpBqogMQ3Q==";
   for (const body of [HANDSHAKE_SOP_HTML, HANDSHAKE_SOP_TXT]) {
     assert.ok(body.includes(reviewed), "operator guide must give the reviewed package integrity");
   }
