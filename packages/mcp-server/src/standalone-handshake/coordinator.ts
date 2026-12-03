@@ -335,6 +335,16 @@ export function createStandaloneCoordinator(options: {
     await anchorClockClosure(session, { kind: "expiry-closure", reference: "closure-expired", outcome: "expired", byRole: null, atMs: session.expiresAtMs });
   }
 
+  // The read paths (handshake_status, channel_status, handshake_timeline) anchor the clock's
+  // closure too, so an ended session is reported the same wherever it is inspected. Best-effort:
+  // if the ledger is down the read still answers with the terminal stage, and the anchor is
+  // retried on the next read or handshake_next.
+  async function anchorClockEndingQuietly(sessionId: string): Promise<void> {
+    const session = store.getSession(sessionId);
+    if (session === undefined) return;
+    await (session.stage === "expired" ? anchorExpiry(session) : anchorStall(session)).catch(() => undefined);
+  }
+
   // closedAtMs is the deadline itself, so every retry anchors the byte-identical record. Each
   // outcome has its own reference so it can never collide with a close that was mid-flight at
   // the deadline. Concurrent callers share one in-flight anchor.
@@ -742,12 +752,14 @@ export function createStandaloneCoordinator(options: {
 
     if (name === "handshake_timeline") {
       const { session, role } = authedSession(args);
+      await anchorClockEndingQuietly(session.sessionId);
       const timeline = store.timeline(session.sessionId);
       return { sessionId: session.sessionId, role, stage: store.getSession(session.sessionId).stage, events: timeline?.events ?? [], droppedEvents: timeline?.dropped ?? 0 };
     }
 
     if (name === "handshake_status" || name === "channel_status") {
       const { session } = authedSession(args);
+      await anchorClockEndingQuietly(session.sessionId);
       const snapshot: any = store.status(session.sessionId);
       return { ...snapshot, protocol: STANDALONE_HANDSHAKE_PROTOCOL };
     }

@@ -462,3 +462,41 @@ test("a revoke replaces a pending close whose write was never attempted", async 
   assert.equal(revoked.outcome, "revoked");
   assert.deepEqual(underReference(h, `standalone-handshake-v1:${sessionId}:closure`).map((entry) => entry.assetHash), [revoked.closureAnchor.digest]);
 });
+
+// ---- the clock's closure is anchored wherever the session is inspected ---------------------------
+
+test("expiry is anchored from handshake_status, channel_status and handshake_timeline too, best-effort", async () => {
+  for (const tool of ["handshake_status", "channel_status", "handshake_timeline"]) {
+    const h = harness();
+    const { a, sessionId, expiresAtMs } = await keptAliveToExpiry(h);
+    const reference = `standalone-handshake-v1:${sessionId}:closure-expired`;
+    const log = h.ledger.log;
+    let down = true;
+    h.ledger.log = async (entry) => {
+      if (down && entry.assetReferenceId === reference) throw new Error("ledger down");
+      return log(entry);
+    };
+    h.setNow(expiresAtMs + MIN);
+    // The ledger is down: the read still answers, with the terminal stage.
+    assert.equal((await h.instance.invoke(tool, { access: a })).stage, "expired", tool);
+    assert.equal(underReference(h, reference).length, 0);
+    down = false;
+    const read = await h.instance.invoke(tool, { access: a });
+    assert.equal(read.stage, "expired", tool);
+    assert.equal(underReference(h, reference).length, 1, `${tool} anchors the expiry`);
+    if (tool === "handshake_timeline") assert.ok(read.events.some((event) => event.type === "close" && event.outcome === "expired"));
+    await h.instance.invoke(tool, { access: a });
+    assert.equal(underReference(h, reference).length, 1, "once only");
+  }
+});
+
+test("a stall on an open channel is anchored from handshake_status too", async () => {
+  const h = harness();
+  const { a } = await openedSession(h);
+  const status = await h.instance.invoke("handshake_status", { access: a });
+  h.setNow(Number(status.openedAtMs) + MIN);
+  await h.instance.invoke("channel_send", { access: a, kind: "question", body: "Tuesday?" });
+  h.setNow(Number(status.openedAtMs) + 30 * MIN);
+  assert.equal((await h.instance.invoke("handshake_status", { access: a })).stage, "stalled");
+  assert.equal(underReference(h, `standalone-handshake-v1:${status.sessionId}:closure-stalled`).length, 1);
+});

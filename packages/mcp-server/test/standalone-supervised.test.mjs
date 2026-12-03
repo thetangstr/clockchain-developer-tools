@@ -276,7 +276,10 @@ test("S4: the timeline is bounded and always keeps the terminal event", async ()
   h.setNow(T0 + 11 * 60_000); // past the default 10-minute reply window
   const timeline = await h.instance.invoke("handshake_timeline", { access: a });
   assert.equal(timeline.stage, "stalled");
-  assert.equal(timeline.events.length, MAX_TIMELINE_EVENTS + 1);
+  // Both terminal events are kept: the stall itself, then its closure anchor (anchored by the read).
+  assert.equal(timeline.events.length, MAX_TIMELINE_EVENTS + 2);
   assert.ok(timeline.droppedEvents > 0);
-  assert.equal(timeline.events.at(-1).type, "turn_timeout");
+  assert.equal(timeline.events.at(-2).type, "turn_timeout");
+  assert.equal(timeline.events.at(-1).type, "close");
+  assert.equal(timeline.events.at(-1).outcome, "stalled");
 });
