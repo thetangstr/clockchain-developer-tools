@@ -121,6 +121,7 @@ test("public initialization leads with the immutable local-authority boundary", 
   assert.match(instructions, /summary fields.*confirmation only.*never.*reconstruct.*payload/is);
   assert.match(instructions, /Never infer that the other stakeholder stopped from a waiting response/is);
   assert.match(instructions, /HANDSHAKE_TEMPORARILY_UNAVAILABLE.*retryable: true.*retryAfterMs.*retry the same tool.*terminal protocol rejection/is);
+  assert.match(instructions, /for agent_handshake_invite, temporary unavailability usually means every host session is busy.*keep retrying after retryAfterMs for up to about 3 minutes before reporting it.*host session frees up about every two minutes/is);
   assert.match(instructions, /role-scoped.*access argument.*same Clockchain MCP.*required credential use.*not.*disclosure/is);
   assert.match(instructions, /access.*byte-for-byte.*never.*decode.*re-encode.*shorten.*reconstruct/is);
   assert.match(instructions, /roleAccess.*short opaque local handle.*signed bearer capability.*behind.*handle/is);

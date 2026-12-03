@@ -297,6 +297,41 @@ test("a second invite late in the first mint's claim window is hinted at the cla
   );
 });
 
+test("an invite into a session busy past its invitation window is hinted at the session's own horizon, not 5 s", async (t) => {
+  // A session whose invitation window has passed but which still holds an
+  // invitation stays busy until that invitation's claim window ends (or, once
+  // claimed, longer). The bare window hint floors at 5 s there, and a caller
+  // retrying on it concludes an outage before a host session frees up.
+  let tick = nowMs;
+  const harness = await createDurableAcceptHarness(t, { now: () => tick });
+  const first = await harness.coordinator.invite(terms);
+  await harness.coordinator.acceptInvitation(first.responderInvitation);
+  // Claim window ends at nowMs + 180_000; the invitation window at nowMs + 120_000.
+  tick = nowMs + 150_000;
+  await assert.rejects(
+    () => harness.coordinator.invite(terms),
+    (error) => error?.name === "V2TransientCoordinatorError" && error.retryAfterMs === 32_500,
+  );
+  // Past the claim window too, the claimed session keeps its 15 s floor.
+  tick = nowMs + 300_000;
+  await assert.rejects(
+    () => harness.coordinator.invite(terms),
+    (error) => error?.name === "V2TransientCoordinatorError" && error.retryAfterMs === 15_000,
+  );
+});
+
+test("a late unclaimed mint keeps its session busy past the invitation window until its claim window ends", async (t) => {
+  let tick = nowMs + 89_000;
+  const harness = await createDurableAcceptHarness(t, { now: () => tick });
+  await harness.coordinator.invite(terms);
+  // Minted with 31 s of invitation window left: claim window ends at nowMs + 269_000.
+  tick = nowMs + 200_000;
+  await assert.rejects(
+    () => harness.coordinator.invite(terms),
+    (error) => error?.name === "V2TransientCoordinatorError" && error.retryAfterMs === 71_500,
+  );
+});
+
 test("every issued helperStep command is fetchable verbatim by its commandSha256 until expiry", async (t) => {
   // The registry is what backs GET /handshake/local-action/<commandSha256>:
   // the digest is the capability and the served bytes are the exact already-

@@ -1273,15 +1273,14 @@ export function createV2Coordinator(options: {
   // null => free (as far as the relay log shows); a number => busy, retry hint in ms.
   async function sessionBusyRetryMs(found: JsonObject, inviteNow: number): Promise<number | null> {
     const { rotationRetryMs, windowRetryMs } = inviteRetryHints(found, inviteNow);
-    // Reject before minting any state unless the window retains enough runway for the Responder's claim
-    // to land; an already-expired or near-expiry session rolls over underneath the invite, so the
-    // caller must retry into a fresh session rather than hold an invitation nobody will observe.
-    if (inviteNow + INVITATION_MIN_RUNWAY_MS >= Number(found.invitationExpiresAtMs)) return windowRetryMs;
     // One invitation per session: the first invite anchors an
     // agent_v2_invitation_created message on the session's relay log, and a
     // second invite would fail closed inside post() on the sender-key check.
     // The condition self-heals at session rotation, so surface it as
-    // transient instead of a terminal coordination failure.
+    // transient instead of a terminal coordination failure. Checked before the
+    // window runway below: a session past its invitation window that still
+    // holds an invitation is busy until that invitation's horizon, not about
+    // to rotate, so the window hint (floored at 5 s) would understate the wait.
     const sessionEntries = (await options.relay.getMessages({ sessionId: found.sessionId as string })).messages;
     const takenInvitation = sessionEntries
       .find((entry) => entry?.kind === "agent_v2_invitation_created" && entry?.role === "initiator");
@@ -1294,6 +1293,10 @@ export function createV2Coordinator(options: {
         ? Math.min(Math.max(claimExpMs - inviteNow + 2_500, 15_000), 120_000)
         : rotationRetryMs;
     }
+    // Reject before minting any state unless the window retains enough runway for the Responder's claim
+    // to land; an already-expired or near-expiry session rolls over underneath the invite, so the
+    // caller must retry into a fresh session rather than hold an invitation nobody will observe.
+    if (inviteNow + INVITATION_MIN_RUNWAY_MS >= Number(found.invitationExpiresAtMs)) return windowRetryMs;
     // H-REQ-01: an initiator enrollment with no invitation message is a mint
     // that did not finish. The relay binds the initiator role to that mint's
     // key, so the session cannot take another invitation.
