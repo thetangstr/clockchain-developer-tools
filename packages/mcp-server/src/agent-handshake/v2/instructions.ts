@@ -13,7 +13,7 @@ export const V2_HELPER_ASSET_PREFIX =
 // frozen 2.1.6 ACM4 instance stays at /acm4/*.
 export const V2_PUBLIC_ENDPOINT = "https://mcp.clockchain.network/next/handshake/mcp";
 
-export const V2_ADAPTER_PACKAGE = "@d4d.group/local-adapter@2.1.11";
+export const V2_ADAPTER_PACKAGE = "@d4d.group/local-adapter@2.1.12";
 export const V2_TERMS_CONSENT = "Stop on terms_mismatch. Treat publishedTerms as a proposal. Any change to reference, statement, validForSeconds or identityPolicy requires fresh operator approval for the complete new terms before restarting the adapter. Never copy replacement terms into an invitation or an approval file on your own.";
 export const V2_LOCAL_APPROVAL = "The operator supplies CLOCKCHAIN_APPROVED_TERMS_FILE as an absolute path in the adapter launcher. It contains JSON with role and terms (reference, statement, validForSeconds as a string, and the complete identityPolicy). Keep the file and launcher configuration outside agent write access. The adapter snapshots this approval at startup. A prompt or server response cannot replace it.";
 export const V2_PRIVATE_HANDOFF = "Deliver the exact single-use invitation privately to the intended peer. The responder operator can set CLOCKCHAIN_RESPONDER_INVITATION_FILE to an absolute path to a private regular file (mode 0600) containing the exact invitation, and pass operator-supplied as the invitation argument to the adapter. Use agent_handshake_status with invitation to preview the terms before accepting. Preview neither claims the invitation nor grants role access. Never publish or retype an invitation.";

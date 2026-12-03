@@ -777,8 +777,8 @@ test("mismatch guidance and both onboarding guides preserve the operator's exact
     assert.match(body, /CLOCKCHAIN_APPROVED_TERMS_FILE/);
     assert.match(body, /CLOCKCHAIN_RESPONDER_INVITATION_FILE/);
     assert.match(body, /operator-supplied/);
-    assert.match(body, /@d4d\.group\/local-adapter@2\.1\.11/);
+    assert.match(body, /@d4d\.group\/local-adapter@2\.1\.12/);
     assert.doesNotMatch(body, /then resubmit verbatim|then resubmit\)|run shellCommandFetch verbatim|helperStep\.shellCommand verbatim/i);
   }
-  assert.equal(buildV2Manifest(pin).adapter.install, "npx -y @d4d.group/local-adapter@2.1.11");
+  assert.equal(buildV2Manifest(pin).adapter.install, "npx -y @d4d.group/local-adapter@2.1.12");
 });
