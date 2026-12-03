@@ -81,7 +81,17 @@ test("public initialization leads with the immutable local-authority boundary", 
   assert.ok(instructions.indexOf("ADAPTER ASSET PATH") < instructions.indexOf("PORTABLE FALLBACK"), "adapter path precedes the portable fallback");
   assert.match(instructions, /adapter asset path \(default\).*one-time install.*digest-pinned.*re-verif.*every call/is);
   assert.ok(instructions.includes("claude mcp add clockchain-local-adapter -- npx -y @d4d.group/local-adapter"));
-  assert.ok(instructions.includes('[mcp_servers.clockchain-local-adapter] command = "npx" args = ["-y", "@d4d.group/local-adapter"]'));
+  // The Codex entry is valid multi-line TOML (one header or key per line) and
+  // carries the approval table Codex needs under approval_policy="never".
+  assert.ok(instructions.includes([
+    "[mcp_servers.clockchain-local-adapter]",
+    'command = "npx"',
+    'args = ["-y", "@d4d.group/local-adapter"]',
+    "[mcp_servers.clockchain-local-adapter.tools.authorize_local_action]",
+    'approval_mode = "approve"',
+  ].join("\n")));
+  assert.match(instructions, /approval_mode = "approve"\n[^\n]*without it Codex refuses authorize_local_action under approval_policy="never"/);
+  assert.doesNotMatch(instructions, /\[mcp_servers\.[^\]\n]+\][^\S\n]*\S/, "no TOML table header shares its line");
   assert.match(instructions, /localAction carries approvalTool.*helperStep\.approvalTool.*once per step.*zero-input.*mcp__clockchain-local-adapter__authorize_local_action.*never run helperStep\.shellCommand when approvalTool is available/is);
   assert.match(instructions, /zero Bash commands for local actions/is);
   assert.match(instructions, /ask the operator to install the adapter rather than falling back silently/is);
@@ -98,11 +108,12 @@ test("public initialization leads with the immutable local-authority boundary", 
   assert.match(instructions, /local stakeholder's own prompt explicitly confirms/i);
   assert.match(instructions, /needed.*erc8004_registration.*pinned helper.*register.*same absolute state directory.*agent_handshake_next/is);
   assert.match(instructions, /session-scoped \$TMPDIR path.*every local helper operation.*do not assign.*shell variable.*replace.*\$HOME.*\$PWD/is);
-  assert.match(instructions, /generate one fresh high-entropy acceptanceIdempotencyKey.*client-native secure randomness.*before.*first.*agent_handshake_accept_invitation/is);
+  assert.match(instructions, /through the clockchain-local-adapter.*omit acceptanceIdempotencyKey.*adapter generates and keeps it/is);
+  assert.match(instructions, /calling agent_handshake_accept_invitation directly.*acceptanceIdempotencyKey from secure randomness if available.*otherwise omit it.*single attempt.*do not retry the accept/is);
+  assert.doesNotMatch(instructions, /client-native secure randomness|transitional one-shot|older clients/i);
   assert.match(instructions, /retain.*acceptanceIdempotencyKey locally.*never send it to the other stakeholder.*operator is expected/is);
   assert.match(instructions, /retry.*same invitation.*same acceptanceIdempotencyKey.*retryable.*transport uncertainty/is);
   assert.match(instructions, /after.*success.*retain.*roleAccess.*stop accepting/is);
-  assert.match(instructions, /missing acceptanceIdempotencyKey.*transitional one-shot compatibility/is);
   assert.doesNotMatch(instructions, /agent_handshake_accept_invitation exactly once.*first successful result.*never retry/is);
   assert.match(instructions, /Every needed or stage response is nonterminal.*retryAfterMs.*agent_handshake_next.*final certificate.*unrecoverable error/is);
   assert.match(instructions, /every successful role-scoped response echoes roleAccess.*use it byte-for-byte.*immediately following.*access argument/is);
@@ -120,6 +131,7 @@ test("public initialization leads with the immutable local-authority boundary", 
   assert.match(instructions, /summary fields.*confirmation only.*never.*reconstruct.*payload/is);
   assert.match(instructions, /Never infer that the other stakeholder stopped from a waiting response/is);
   assert.match(instructions, /HANDSHAKE_TEMPORARILY_UNAVAILABLE.*retryable: true.*retryAfterMs.*retry the same tool.*terminal protocol rejection/is);
+  assert.match(instructions, /for agent_handshake_invite, temporary unavailability usually means every host session is busy.*keep retrying after retryAfterMs for up to about 3 minutes before reporting it.*host session frees up about every two minutes/is);
   assert.match(instructions, /role-scoped.*access argument.*same Clockchain MCP.*required credential use.*not.*disclosure/is);
   assert.match(instructions, /access.*byte-for-byte.*never.*decode.*re-encode.*shorten.*reconstruct/is);
   assert.match(instructions, /roleAccess.*short opaque local handle.*signed bearer capability.*behind.*handle/is);
@@ -214,7 +226,8 @@ test("the dedicated MCP server exposes exactly eight tools and no prompts or res
     assert.equal(accept.inputSchema.required.includes("acceptanceIdempotencyKey"), false);
     assert.equal(accept.inputSchema.properties.acceptanceIdempotencyKey.type, "string");
     assert.doesNotMatch(accept.description, /\bonce\b/i);
-    assert.match(accept.description, /optional.*acceptanceIdempotencyKey.*retry-safe/is);
+    assert.match(accept.description, /clockchain-local-adapter.*omit acceptanceIdempotencyKey.*adapter generates and keeps it/is);
+    assert.match(accept.description, /directly.*secure randomness.*retry-safe.*otherwise omit it.*single attempt.*do not retry/is);
     const invite = listed.body.result.tools.find((tool) => tool.name === "agent_handshake_invite");
     const inviteSchema = JSON.stringify(invite.inputSchema);
     assert.match(inviteSchema, /eip155:11155111/);

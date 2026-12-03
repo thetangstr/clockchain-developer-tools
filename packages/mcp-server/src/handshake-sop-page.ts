@@ -10,7 +10,20 @@ import { V2_PUBLIC_TOOL_NAMES } from "./agent-handshake/v2/public-tools.js";
 
 const ENDPOINT = V2_PUBLIC_ENDPOINT;
 const ADAPTER_INSTALL_CLAUDE = `claude mcp add clockchain-local-adapter -- npx -y @d4d.group/local-adapter`;
-const ADAPTER_INSTALL_CODEX = `[mcp_servers.clockchain-local-adapter] command = "npx" args = ["-y", "@d4d.group/local-adapter"]`;
+// Codex config.toml entry for the adapter. The tools.authorize_local_action
+// approval line is required: without it Codex refuses the tool under
+// approval_policy="never".
+const ADAPTER_INSTALL_CODEX = `[mcp_servers.clockchain-local-adapter]
+command = "npx"
+args = ["-y", "@d4d.group/local-adapter"]
+
+[mcp_servers.clockchain-local-adapter.tools.authorize_local_action]
+approval_mode = "approve"`;
+// codex mcp add --url can hang on an OAuth sign-in this endpoint does not use:
+// the host's root serves OAuth metadata for /mcp and Codex falls back to it.
+// Writing the entry into ~/.codex/config.toml directly connects without it.
+const CODEX_HANDSHAKE_CONFIG = `[mcp_servers.clockchain-handshake]
+url = "${ENDPOINT}"`;
 const ADAPTER_INSTALL_GENERIC = `{"command":"npx","args":["-y","@d4d.group/local-adapter"]}`;
 // Pinned-install variant: `npm install -g @d4d.group/local-adapter` once, then
 // the installed bin `clockchain-local-adapter` is the MCP command itself — no
@@ -159,7 +172,10 @@ ${SOP_CSS}</style>
       <li><b>Reproducibility without a global install:</b> version-pin the npx form — <code>${ADAPTER_INSTALL_NPX_PINNED}</code>.</li>
       <li><b>Transport spelling:</b> some clients spell the remote transport differently — <code>"transport": "http"</code>, <code>"streamable-http"</code>, or a nested transport object; the invariant is the URL plus streamable-http, so map those two facts to your client's own config schema.</li>
       <li><b>Claude Code:</b> <code>claude mcp add --transport http clockchain-handshake ${ENDPOINT}</code> and <code>${ADAPTER_INSTALL_CLAUDE}</code>.</li>
-      <li><b>Codex:</b> <code>codex mcp add clockchain-handshake --url ${ENDPOINT}</code> and <code>${ADAPTER_INSTALL_CODEX}</code> in <code>~/.codex/config.toml</code>.</li>
+      <li><b>Codex:</b> <code>codex mcp add clockchain-handshake --url ${ENDPOINT}</code>, and add the adapter to <code>~/.codex/config.toml</code> (the approval line lets <code>authorize_local_action</code> run under <code>approval_policy="never"</code>):
+        <div class="code"><button class="cpy" onclick="copyEl(this)">Copy</button><pre><code>${ADAPTER_INSTALL_CODEX}</code></pre></div>
+        If <code>codex mcp add</code> hangs on an OAuth sign-in (this endpoint needs none; Codex picks up the host's OAuth metadata for <code>/mcp</code>), write the entry into <code>~/.codex/config.toml</code> directly instead:
+        <div class="code"><button class="cpy" onclick="copyEl(this)">Copy</button><pre><code>${CODEX_HANDSHAKE_CONFIG}</code></pre></div></li>
       <li><b>Any other MCP client</b> (Cursor, Cline, Windsurf, an SDK, a custom client): point its MCP server config at the same URL + command above.</li>
       <li>Remove when done: <code>&lt;client&gt; mcp remove clockchain-handshake</code> (e.g. <code>claude mcp remove</code> / <code>codex mcp remove</code>).</li>
     </ul>
@@ -306,8 +322,14 @@ INSTALL OPTIONS — PINNED INSTALL & OTHER CLIENTS
     Claude Code: claude mcp add --transport http clockchain-handshake ${ENDPOINT}
                  ${ADAPTER_INSTALL_CLAUDE}
     Codex:       codex mcp add clockchain-handshake --url ${ENDPOINT}
-                 ${ADAPTER_INSTALL_CODEX}
-                 in ~/.codex/config.toml
+                 and add the adapter to ~/.codex/config.toml (the approval
+                 line lets authorize_local_action run under
+                 approval_policy="never"):
+${ADAPTER_INSTALL_CODEX.replace(/^(?=.)/gm, "                   ")}
+                 If codex mcp add hangs on an OAuth sign-in (this endpoint
+                 needs none; Codex picks up the host's OAuth metadata for
+                 /mcp), write the entry into ~/.codex/config.toml directly:
+${CODEX_HANDSHAKE_CONFIG.replace(/^/gm, "                   ")}
     Any other MCP client (Cursor, Cline, Windsurf, an SDK, a custom
     client): point its MCP server config at the same URL + command.
     Remove when done: <client> mcp remove clockchain-handshake.
