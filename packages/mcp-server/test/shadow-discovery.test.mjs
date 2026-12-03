@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import { runHttp } from "../dist/http.js";
 import { INSTALL_TXT, MCP_MANIFEST } from "../dist/landing.js";
+import { SITE_NAV, SITE_THEME_LINKS } from "../dist/site-chrome.js";
 import { __setShadowLedgerForTests } from "../dist/shadow/ledger.js";
 import { connectInstructions, installTxtWithShadow, manifestWithShadow, shadowInstallSection } from "../dist/shadow/discovery.js";
 import { baseKind, parseArgs } from "../../../scripts/e2e-shadow-public.mjs";
@@ -413,7 +414,27 @@ test("script: --write against a local server signs up and takes one record throu
 
 const KIT_DIR = fileURLToPath(new URL("../assets/shadow-kit/", import.meta.url));
 
-test("the design-partner kit is served at /shadow/kit/ while Shadow is on: exact bytes, every link resolves, video plays in Safari", async () => {
+test("public browser pages load the same first-party Clockchain theme", async () => {
+  const app = await boot(SHADOW_ON());
+  const theme = "/assets/clockchain-theme-v1.css";
+  try {
+    const style = await fetch(app.url + theme);
+    assert.equal(style.status, 200);
+    assert.match(style.headers.get("content-type") ?? "", /^text\/css/);
+    assert.match(await style.text(), /--accent:\s*#00cc00/);
+    for (const route of ["/", "/mcp", "/clock-tools", "/handshake/sop", "/status", "/shadow/kit/", "/shadow/kit/quickstart.html"]) {
+      const page = await fetch(app.url + route, { headers: { accept: "text/html" } });
+      assert.equal(page.status, 200, route);
+      const html = await page.text();
+      assert.ok(html.includes(`href="${theme}"`), `theme is linked from ${route}`);
+      assert.match(html, /data-clockchain-theme/, route);
+    }
+  } finally {
+    await app.close();
+  }
+});
+
+test("the design-partner kit keeps its documents and assets intact around the shared browser chrome", async () => {
   const app = await boot(SHADOW_ON());
   const kit = `${app.url}/shadow/kit/`;
   try {
@@ -429,18 +450,27 @@ test("the design-partner kit is served at /shadow/kit/ while Shadow is on: exact
       assert.equal(r.status, 200, served);
       assert.equal(r.headers.get("content-type"), types[file.split(".").pop()], served);
       assert.equal(r.headers.get("x-content-type-options"), "nosniff", served);
-      assert.ok(Buffer.from(await r.arrayBuffer()).equals(readFileSync(path.join(KIT_DIR, file))), `${served} is ${file}, byte for byte`);
-      if (file.endsWith(".html")) assert.match(r.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/, served);
+      const expected = readFileSync(path.join(KIT_DIR, file));
+      if (file.endsWith(".html")) {
+        assert.match(r.headers.get("content-security-policy") ?? "", /font-src 'self'.*frame-ancestors 'none'/, served);
+        assert.equal(await r.text(), expected.toString("utf8")
+          .replace("<!-- CLOCKCHAIN_THEME -->", SITE_THEME_LINKS)
+          .replace("<!-- CLOCKCHAIN_NAV -->", SITE_NAV));
+      } else {
+        assert.ok(Buffer.from(await r.arrayBuffer()).equals(expected), `${served} is ${file}, byte for byte`);
+      }
     }
 
     // Every relative link and asset in both pages resolves here.
     for (const page of ["index.html", "quickstart.html"]) {
-      const html = readFileSync(path.join(KIT_DIR, page), "utf8");
+      const html = await fetch(kit + page).then((response) => response.text());
       const refs = [...html.matchAll(/(?:href|src)="([^"#:]+)(?:#[^"]*)?"/g)].map((m) => m[1]).filter((u) => u !== "CALENDLY_URL");
       assert.ok(refs.length >= 5, page);
       for (const ref of new Set(refs)) {
-        const r = await fetch(`${kit}${ref}`, { method: "HEAD" });
+        const target = new URL(ref, `${kit}${page}`);
+        const r = await fetch(target, target.pathname === "/" ? { headers: { accept: "text/html" } } : { method: "HEAD" });
         assert.equal(r.status, 200, `${page} -> ${ref}`);
+        await r.arrayBuffer();
       }
     }
 

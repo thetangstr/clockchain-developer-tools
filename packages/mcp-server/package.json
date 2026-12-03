@@ -15,7 +15,11 @@
     "clockchain-mcp": "dist/stdio.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "assets/clockchain-logo-full.png",
+    "assets/clockchain-theme-v1.css",
+    "assets/clockchain-theme-v1.js",
+    "assets/fonts"
   ],
   "keywords": [
     "clockchain",

@@ -1,10 +1,11 @@
+import { SITE_LOGO, SITE_NAV, SITE_THEME_LINKS } from "./site-chrome.js";
 // The verified-time tools guide: /clock-tools (HTML for people) and /clock-tools.txt
 // (plain text for agents). Same stylesheet and chrome as the landing page, same facts
 // in both renderings — every argument name, bound and field below is the one the tool
 // schemas in tools.ts publish, and the example numbers are from real runs against
 // production (GATES.md, eval/reports).
 import { NETWORK_LABEL, NETWORK_WORD } from "./network.js";
-import { BASE_CSS, LOGO_SVG, SUBSTRATE_LABEL } from "./landing.js";
+import { BASE_CSS, SUBSTRATE_LABEL } from "./landing.js";
 
 const ENDPOINT = "https://mcp.clockchain.network/mcp";
 const REPO = "https://github.com/thetangstr/clockchain-developer-tools";
@@ -161,7 +162,7 @@ More: install and every other module — https://mcp.clockchain.network/llms.txt
 
 // ------------------------------------------------------------------ HTML (people)
 export const CLOCK_TOOLS_HTML = `<!doctype html>
-<html lang="en">
+<html lang="en" data-variant="daylight">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -169,6 +170,7 @@ export const CLOCK_TOOLS_HTML = `<!doctype html>
 <meta name="description" content="How to use Clockchain's verified-time tools from any MCP agent: a stopwatch measured on consensus time, timers and alarms that fire while you are offline, every result anchored and keyless-verifiable." />
 <meta property="og:title" content="Clockchain MCP — clock tools" />
 <link rel="alternate" type="text/plain" href="/clock-tools.txt" title="Agent-readable version" />
+${SITE_THEME_LINKS}
 <style>
 ${BASE_CSS}
   /* page-specific: reference tables and the family sections */
@@ -180,10 +182,10 @@ ${BASE_CSS}
   .fam-head .n { font-family: var(--mono); font-size: 12px; color: var(--green); letter-spacing: .12em; }
   .fam .tag { font-size: 18px; color: var(--fg-2); max-width: 720px; }
   .fam .how { margin: 22px 0 0; max-width: 760px; color: var(--ink); font-size: 15.5px; }
-  .ask { margin-top: 22px; background: var(--green-soft); border: 1px solid rgba(10,157,68,.25); border-radius: 12px; padding: 14px 16px; display: flex; gap: 12px; align-items: flex-start; }
+  .ask { margin-top: 22px; background: var(--green-soft); border: 1px solid var(--accent-line); border-radius: 12px; padding: 14px 16px; display: flex; gap: 12px; align-items: flex-start; }
   .ask .k { font-family: var(--mono); font-size: 10.5px; letter-spacing: .16em; text-transform: uppercase; color: var(--green); white-space: nowrap; margin-top: 4px; }
   .ask p { font-size: 14.5px; color: var(--ink); font-style: italic; }
-  .ask button { margin-left: auto; flex: none; font-family: var(--mono); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--green); background: #fff; border: 1px solid var(--line); border-radius: 99px; padding: 6px 12px; cursor: pointer; }
+  .ask button { margin-left: auto; flex: none; font-family: var(--mono); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--green); background: var(--surface); border: 1px solid var(--line); border-radius: 99px; padding: 6px 12px; cursor: pointer; }
   .ref { width: 100%; border-collapse: collapse; margin-top: 26px; font-size: 14px; }
   .ref th { text-align: left; font-family: var(--mono); font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--fg-3); font-weight: 500; padding: 0 12px 10px 0; border-bottom: 1px solid var(--line); }
   .ref td { vertical-align: top; padding: 12px 12px 12px 0; border-bottom: 1px solid var(--line); color: var(--fg-2); }
@@ -213,21 +215,22 @@ ${BASE_CSS}
 </style>
 </head>
 <body>
-<nav><div class="wrap nav-in">
-  <div class="nav-left"><a class="brand" href="/">${LOGO_SVG}Clockchain</a><span class="tnet">${NETWORK_LABEL}</span></div>
-  <div class="nav-links">
+${SITE_NAV}
+<div class="cc-product"><div class="cc-product-inner">
+  <a class="cc-product-name" href="/">Clock tools</a><span class="cc-product-label">${NETWORK_LABEL}</span>
+  <nav class="cc-product-links" aria-label="Clock tools">
     <a href="#stopwatch">Stopwatch</a>
     <a href="#timer">Timer</a>
     <a href="#alarm">Alarm</a>
     <a href="#agents">For agents</a>
     <a href="/clock-tools.txt">Text version</a>
-    <a class="pill" href="/#install">Add to your agent</a>
-  </div>
-</div></nav>
+    <a class="cc-primary" href="/#install">Add to your agent</a>
+  </nav>
+</div></div>
 
-<header class="hero"><div class="wrap">
-  <span class="eyebrow">Verified time tools · module 07</span>
-  <h1>Stopwatch, timer, alarm — <span class="green">on time you can prove.</span></h1>
+<header class="hero cc-hero"><div class="wrap">
+  <span class="eyebrow cc-eyebrow">Verified time tools · module 07</span>
+  <h1>Stopwatch, timer, alarm — <span class="cc-emphasis">on time you can prove.</span></h1>
   <p class="sub">Measure and schedule on Clockchain consensus time instead of a machine clock. Timers and alarms fire while your agent is offline, never early; every result is anchored on the ledger and re-verifiable by anyone, with no key.</p>
   <div class="cta">
     <a class="btn btn-green" href="/#install">Connect in a minute</a>
@@ -296,7 +299,7 @@ alarm:      alarm_set {fire_at ISO-8601 UTC, label} → timer_list {} shows it �
 
 <footer><div class="wrap">
   <div class="foot-row">
-    <a class="brand" href="/">${LOGO_SVG}Clockchain</a>
+    <a class="cc-brand" href="/">${SITE_LOGO}</a>
     <div class="foot-links">
       <a href="/">All modules</a>
       <a href="/clock-tools.txt">Text version</a>

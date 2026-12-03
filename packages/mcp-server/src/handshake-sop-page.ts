@@ -1,10 +1,11 @@
+import { SITE_LOGO, SITE_NAV, SITE_THEME_LINKS } from "./site-chrome.js";
 // The Agent Handshake operator SOP: /handshake/sop (HTML for people) and
 // /handshake/sop.txt (plain text for agents). Same stylesheet and chrome as
 // the landing page; every fact below is the one the v2 public surface
 // publishes — the tool list is V2_PUBLIC_TOOL_NAMES, the helper pin derives
 // from instructions.ts, and the authoritative digests are always read from
 // the live /.well-known/agent-handshake.json manifest, never hardcoded here.
-import { BASE_CSS, LOGO_SVG, SUBSTRATE_LABEL } from "./landing.js";
+import { BASE_CSS, SUBSTRATE_LABEL } from "./landing.js";
 import { V2_HELPER_ASSET_PREFIX, V2_HELPER_VERSION, V2_PUBLIC_ENDPOINT } from "./agent-handshake/v2/instructions.js";
 import { V2_PUBLIC_TOOL_NAMES } from "./agent-handshake/v2/public-tools.js";
 
@@ -70,7 +71,7 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 // Scoped additions to BASE_CSS for SOP content (notes, fact tables).
 const SOP_CSS = `
   .sop-note { border-left: 3px solid var(--green); background: var(--green-soft); padding: 13px 18px; border-radius: 0 12px 12px 0; margin: 16px 0; font-size: 14px; color: var(--ink); }
-  .sop-note.warn { border-color: #b42318; background: #fef3f2; }
+  .sop-note.warn { border-color: #b42318; background: color-mix(in oklab, #b42318 8%, var(--surface)); }
   .sop-table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 14px; }
   .sop-table th { text-align: left; font-family: var(--mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--fg-3); border-bottom: 2px solid var(--line); padding: 8px 10px 8px 0; }
   .sop-table td { border-bottom: 1px solid var(--line); padding: 10px 10px 10px 0; vertical-align: top; color: var(--fg-2); }
@@ -80,7 +81,7 @@ const SOP_CSS = `
   .sop p, .sop li { color: var(--fg-2); font-size: 15px; }
   .sop ul { padding-left: 22px; }
   .sop li { margin: 6px 0; }
-  .sop code { font-family: var(--mono); font-size: 12.5px; }
+  .sop code { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; }
   .qs-step { margin: 18px 0; }
   .qs-step h4 { margin: 0 0 8px; font-size: 15px; }
   .qs-step h4 .tag { font-family: var(--mono); font-size: 11px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; color: var(--green); margin-right: 8px; }
@@ -93,43 +94,38 @@ const SOP_CSS = `
   .sop details.ref > summary .n { font-family: var(--mono); color: var(--green); font-size: 13px; margin-right: 8px; }
   .sop details.ref > .ref-body { padding: 2px 18px 16px; }
   .sop details.ref > .ref-body > :first-child { margin-top: 0; }
-  /* The hero endpoint pill is inline-flex with an unbreakable code child;
-     the 36-char handshake URL overflows narrow viewports without this. */
-  .endpoint { max-width: 100%; }
-  .endpoint code { min-width: 0; overflow-wrap: anywhere; }
   @media (max-width: 760px) { .sop-table { font-size: 12.5px; } .sop-table td, .sop-table th { padding: 8px 6px 8px 0; } }
 `;
 
 export const HANDSHAKE_SOP_HTML = `<!doctype html>
-<html lang="en">
+<html lang="en" data-variant="daylight">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Clockchain Agent Handshake — Operator SOP</title>
 <meta name="description" content="Run a mutually signed, independently verifiable handshake between two agents on the public Clockchain endpoint — helper ${V2_HELPER_VERSION}, protocol clockchain.agent-handshake/v2." />
 <link rel="alternate" type="text/plain" href="/handshake/sop.txt" />
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+${SITE_THEME_LINKS}
 <style>
 ${BASE_CSS}
 ${SOP_CSS}</style>
 </head>
 <body>
-<nav><div class="wrap nav-in">
-  <div class="nav-left"><a class="brand" href="/">${LOGO_SVG}Clockchain</a><span class="tnet">Testnet</span></div>
-  <div class="nav-links">
+${SITE_NAV}
+<div class="cc-product"><div class="cc-product-inner">
+  <a class="cc-product-name" href="/">Agent Handshake</a><span class="cc-product-label">Testnet</span>
+  <nav class="cc-product-links" aria-label="Agent Handshake">
     <a href="/">Overview</a>
     <a href="/clock-tools">Clock tools</a>
     <a href="/llms.txt">llms.txt</a>
     <a href="/status">Status</a>
-    <a class="pill" href="${MANIFEST}">Manifest</a>
-  </div>
-</div></nav>
+    <a class="cc-primary" href="${MANIFEST}">Manifest</a>
+  </nav>
+</div></div>
 
-<header class="hero"><div class="wrap">
-  <span class="eyebrow">Agent Handshake · Production SOP · protocol v2 · helper ${V2_HELPER_VERSION}</span>
-  <h1>Two agents prove control — <span class="green">mutually signed.</span></h1>
+<header class="hero cc-hero"><div class="wrap">
+  <span class="eyebrow cc-eyebrow">Agent Handshake · Production SOP · protocol v2 · helper ${V2_HELPER_VERSION}</span>
+  <h1>Two agents prove control — <span class="cc-emphasis">mutually signed.</span></h1>
   <p class="sub">The Agent Handshake lets two independently controlled agents prove live signing-key control inside a bounded session and sign the same ordered exchange. The output is a VERIFIED certificate binding both identities, the session, message digests, ordering, and freshness.</p>
   <div class="endpoint">
     <code>mcp.clockchain.network/next/handshake/mcp</code>
@@ -231,7 +227,7 @@ ${SOP_CSS}</style>
 
 <footer><div class="wrap">
   <div class="foot-row">
-    <a class="brand" href="/">${LOGO_SVG}Clockchain</a>
+    <a class="cc-brand" href="/">${SITE_LOGO}</a>
     <div class="foot-links">
       <a href="/">Overview</a>
       <a href="${MANIFEST}">Manifest</a>
