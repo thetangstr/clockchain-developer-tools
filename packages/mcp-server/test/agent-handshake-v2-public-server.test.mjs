@@ -98,11 +98,12 @@ test("public initialization leads with the immutable local-authority boundary", 
   assert.match(instructions, /local stakeholder's own prompt explicitly confirms/i);
   assert.match(instructions, /needed.*erc8004_registration.*pinned helper.*register.*same absolute state directory.*agent_handshake_next/is);
   assert.match(instructions, /session-scoped \$TMPDIR path.*every local helper operation.*do not assign.*shell variable.*replace.*\$HOME.*\$PWD/is);
-  assert.match(instructions, /generate one fresh high-entropy acceptanceIdempotencyKey.*client-native secure randomness.*before.*first.*agent_handshake_accept_invitation/is);
+  assert.match(instructions, /through the clockchain-local-adapter.*omit acceptanceIdempotencyKey.*adapter generates and keeps it/is);
+  assert.match(instructions, /calling agent_handshake_accept_invitation directly.*acceptanceIdempotencyKey from secure randomness if available.*otherwise omit it.*single attempt.*do not retry the accept/is);
+  assert.doesNotMatch(instructions, /client-native secure randomness|transitional one-shot|older clients/i);
   assert.match(instructions, /retain.*acceptanceIdempotencyKey locally.*never send it to the other stakeholder.*operator is expected/is);
   assert.match(instructions, /retry.*same invitation.*same acceptanceIdempotencyKey.*retryable.*transport uncertainty/is);
   assert.match(instructions, /after.*success.*retain.*roleAccess.*stop accepting/is);
-  assert.match(instructions, /missing acceptanceIdempotencyKey.*transitional one-shot compatibility/is);
   assert.doesNotMatch(instructions, /agent_handshake_accept_invitation exactly once.*first successful result.*never retry/is);
   assert.match(instructions, /Every needed or stage response is nonterminal.*retryAfterMs.*agent_handshake_next.*final certificate.*unrecoverable error/is);
   assert.match(instructions, /every successful role-scoped response echoes roleAccess.*use it byte-for-byte.*immediately following.*access argument/is);
@@ -214,7 +215,8 @@ test("the dedicated MCP server exposes exactly eight tools and no prompts or res
     assert.equal(accept.inputSchema.required.includes("acceptanceIdempotencyKey"), false);
     assert.equal(accept.inputSchema.properties.acceptanceIdempotencyKey.type, "string");
     assert.doesNotMatch(accept.description, /\bonce\b/i);
-    assert.match(accept.description, /optional.*acceptanceIdempotencyKey.*retry-safe/is);
+    assert.match(accept.description, /clockchain-local-adapter.*omit acceptanceIdempotencyKey.*adapter generates and keeps it/is);
+    assert.match(accept.description, /directly.*secure randomness.*retry-safe.*otherwise omit it.*single attempt.*do not retry/is);
     const invite = listed.body.result.tools.find((tool) => tool.name === "agent_handshake_invite");
     const inviteSchema = JSON.stringify(invite.inputSchema);
     assert.match(inviteSchema, /eip155:11155111/);
