@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
 
 import {
   STANDALONE_TOOL_NAMES,
@@ -426,6 +426,54 @@ test("a client passing its raw sat_ token keeps getting the same csha_ handle in
     assert.equal(await call(handle), handle);
     // A different token still gets its own handle.
     assert.notEqual(await call(`sat_${"w".repeat(40)}`), handle);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("an oversized /connect/mcp body is refused with 413 before anything runs, and a normal call still works", async () => {
+  const calls = [];
+  const handler = createStandaloneHttpHandler({ invoke: async (name) => { calls.push(name); return { action: "wait" }; }, callsPerMinute: 1_000 });
+  const server = createServer((req, res) => { void handler(req, res); });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const url = `http://127.0.0.1:${port}/connect/mcp`;
+  const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "handshake_next", arguments: { access: `sat_${"q".repeat(40)}`, waitMs: 0 } } };
+  try {
+    // Declared length over the cap: refused from the header alone.
+    const big = JSON.stringify({ ...call, params: { ...call.params, arguments: { ...call.params.arguments, pad: "x".repeat(5 * 1024 * 1024) } } });
+    const declared = await fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: ACCEPT }, body: big });
+    assert.equal(declared.status, 413);
+    const declaredBody = await declared.json();
+    assert.equal(declaredBody.jsonrpc, "2.0");
+    assert.equal(declaredBody.id, null);
+    assert.equal(declaredBody.error.code, -32600);
+    assert.match(declaredBody.error.message, /1 MiB/);
+
+    // No declared length (chunked): reading stops once the cap is passed.
+    const streamed = await new Promise((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port, path: "/connect/mcp", method: "POST", headers: { "content-type": "application/json", accept: ACCEPT, "transfer-encoding": "chunked" } }, (res) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) }));
+      });
+      req.on("error", (error) => { if (error.code !== "EPIPE" && error.code !== "ECONNRESET") reject(error); });
+      const chunk = "x".repeat(64 * 1024);
+      req.write(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"pad":"`);
+      for (let i = 0; i < 40; i += 1) req.write(chunk);
+      req.end(`"}}`);
+    });
+    assert.equal(streamed.status, 413);
+    assert.equal(streamed.body.error.code, -32600);
+    assert.deepEqual(calls, [], "invoke never ran for an oversized body");
+
+    // An ordinary call still goes through.
+    const ok = await fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: ACCEPT }, body: JSON.stringify(call) });
+    assert.equal(ok.status, 200);
+    const text = await ok.text();
+    const data = text.split("\n").find((line) => line.startsWith("data:"));
+    assert.equal(JSON.parse(data ? data.slice(5) : text).result.structuredContent.action, "wait");
+    assert.deepEqual(calls, ["handshake_next"]);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

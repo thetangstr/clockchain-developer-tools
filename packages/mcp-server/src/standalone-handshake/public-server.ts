@@ -22,6 +22,8 @@ const LISTEN_ACCESS_HANDLE = /^csla_[A-Za-z0-9_-]{22}$/;
 const LISTEN_HANDLE_TTL_MS = 24 * 60 * 60_000;
 const ROLE_ACCESS_HANDLE_TTL_MS = 60 * 60_000;
 const ROLE_ACCESS_HANDLE_LIMIT = 10_000;
+// Largest request body /connect/mcp reads. A tool call is a few KiB (a 16 KiB message at most).
+export const MAX_REQUEST_BODY_BYTES = 1024 * 1024;
 
 // A playbook an LLM agent can follow end to end from one natural-language request.
 // Kept to at most 25 lines (asserted in tests) so it survives being pasted into a prompt.
@@ -82,11 +84,33 @@ function transportReadsBody(req: IncomingMessage): boolean {
   return !!accept && accept.includes("application/json") && accept.includes("text/event-stream") && isJsonContentType(joinedHeader(req, "content-type"));
 }
 
-/** The whole request body, unbounded, as the transport itself reads it. */
-function readWholeBody(req: IncomingMessage): Promise<Buffer> {
+/**
+ * The whole request body, or undefined when it is larger than maxBytes: refused from a declared Content-Length
+ * before anything is read, otherwise as soon as the bytes read pass the cap. Nothing more is kept: the rest is
+ * discarded unread so the client (still sending) receives the 413 instead of a reset connection.
+ */
+function readWholeBody(req: IncomingMessage, maxBytes: number): Promise<Buffer | undefined> {
   return new Promise((resolve, reject) => {
+    const declared = Number(firstHeader(req.headers["content-length"]) || "0");
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      req.resume();
+      resolve(undefined);
+      return;
+    }
     const chunks: Buffer[] = [];
-    req.on("data", (c: Buffer) => chunks.push(c));
+    let size = 0;
+    const onData = (c: Buffer) => {
+      size += c.length;
+      if (size > maxBytes) {
+        req.off("data", onData);
+        req.resume();
+        chunks.length = 0;
+        resolve(undefined);
+        return;
+      }
+      chunks.push(c);
+    };
+    req.on("data", onData);
     req.on("end", () => resolve(Buffer.concat(chunks)));
     req.on("error", reject);
   });
@@ -297,7 +321,11 @@ export function createStandaloneHttpHandler(options: {
     // the transport's own answer, byte for byte.
     let parsedBody: unknown;
     if (req.method === "POST" && transportReadsBody(req)) {
-      const raw = await readWholeBody(req);
+      const raw = await readWholeBody(req, MAX_REQUEST_BODY_BYTES);
+      if (raw === undefined) {
+        writeJsonRpcError(res, 413, -32600, "Request body is larger than 1 MiB.");
+        return;
+      }
       try {
         parsedBody = JSON.parse(new TextDecoder().decode(raw));
       } catch {
