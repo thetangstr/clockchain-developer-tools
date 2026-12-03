@@ -1,3 +1,4 @@
+import { SITE_LOGO, SITE_NAV, SITE_THEME_LINKS } from "./site-chrome.js";
 // Marketing landing page served at GET / on mcp.clockchain.network (browsers).
 // Agents POST /mcp; probes use /health. Self-contained (one Google Fonts link).
 //
@@ -208,66 +209,40 @@ const SERVICES = [
 export const SERVICE_COUNT = SERVICES.length;
 const SERVICE_WORD = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"][SERVICE_COUNT] ?? String(SERVICE_COUNT);
 
-// Green clock mark, echoing the Clockchain site logo.
-export const LOGO_SVG = `<svg width="26" height="26" viewBox="0 0 32 32" fill="none" aria-hidden="true" style="flex:none">
-  <circle cx="16" cy="16" r="14" stroke="#0a9d44" stroke-width="2.4"/>
-  <path d="M16 8.5V16l5 3" stroke="#0a9d44" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>`;
-
-// The site stylesheet, shared by every page the server renders (landing, clock tools)
-// so a second page is the same product, not a second design.
-export const BASE_CSS = `  :root {
-    --bg: #ffffff;
-    --alt: #f5f5f7;
-    --ink: #1d1d1f;
-    --fg-2: #6e6e73;
-    --fg-3: #86868b;
-    --line: #e9e9ee;
-    --line-2: #d8d8df;
-    --green: #0a9d44;
-    --green-vivid: #00cc00;
-    --green-soft: rgba(10,157,68,.08);
-    --shadow: 0 1px 2px rgba(0,0,0,.04), 0 18px 50px -28px rgba(0,0,0,.22);
-    --display: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
-    --body: "Inter", ui-sans-serif, system-ui, sans-serif;
-    --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
+// Layout shared by the MCP landing and documentation pages.
+export const BASE_CSS = `  * { box-sizing: border-box; margin: 0; padding: 0; }
   html { scroll-behavior: smooth; }
-  body { background: var(--bg); color: var(--ink); font-family: var(--body); font-size: 16px; line-height: 1.6; -webkit-font-smoothing: antialiased; }
+  body { background: var(--bg); color: var(--ink); font-family: var(--body); font-size: 16px; font-weight: 300; line-height: 1.6; -webkit-font-smoothing: antialiased; }
   a { color: inherit; text-decoration: none; }
-  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 28px; }
-  .mono { font-family: var(--mono); }
+  .wrap { max-width: 1248px; margin: 0 auto; padding: 0 24px; }
+  .mono { font-family: var(--mono); overflow-wrap: anywhere; }
   .eyebrow { font-family: var(--mono); font-size: 11px; letter-spacing: .22em; text-transform: uppercase; color: var(--fg-3); }
-  h1, h2, h3 { font-family: var(--display); letter-spacing: -.02em; font-weight: 600; }
+  h1, h2, h3 { font-family: var(--display); letter-spacing: -.02em; font-weight: 300; }
   .green { color: var(--green); }
 
-  /* nav */
-  nav { position: sticky; top: 0; z-index: 50; background: rgba(255,255,255,.72); backdrop-filter: saturate(180%) blur(18px); -webkit-backdrop-filter: saturate(180%) blur(18px); border-bottom: 1px solid var(--line); }
-  .nav-in { display: flex; align-items: center; justify-content: space-between; height: 62px; }
-  .brand { display: flex; align-items: center; gap: 10px; font-family: var(--display); font-weight: 700; font-size: 19px; letter-spacing: -.01em; }
-  .nav-links { display: flex; align-items: center; gap: 30px; font-size: 14px; color: var(--fg-2); }
-  .nav-links a:hover { color: var(--ink); }
-  .nav-left { display: flex; align-items: center; gap: 12px; }
-  .tnet { font-family: var(--mono); font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--green); border: 1px solid var(--green); border-radius: 99px; padding: 3px 9px; }
-  .pill { background: var(--green); color: #fff; font-weight: 600; font-size: 13px; padding: 9px 18px; border-radius: 99px; transition: background .2s; }
-  .pill:hover { background: #0b8f40; }
   .ndot { width: 7px; height: 7px; border-radius: 99px; background: var(--green); display: inline-block; margin-right: 7px; }
 
   /* hero */
-  .hero { text-align: center; padding: 96px 0 64px; }
-  .hero .eyebrow { display: block; margin-bottom: 22px; }
+  .hero.cc-landing-hero { text-align: left; }
+  .cc-landing-hero .sub { margin-inline: 0; max-width: 56ch; }
+  .cc-landing-hero .cta { justify-content: flex-start; }
+  .cc-landing-hero .cc-hero-card h2 { font-size: 28px; line-height: 1.1; margin: 8px 0 14px; }
+  .cc-landing-hero .cc-hero-card p { font-size: 14px; color: var(--fg-2); margin-top: 14px; }
+  .cc-landing-hero .demo-frame { box-shadow: none; border-radius: 12px; }
+  @media (max-width: 960px) { .hero.cc-landing-hero { padding-top: var(--band-sm); } }
+  .hero { text-align: center; padding: var(--band) 0; }
+  .hero .eyebrow { margin-bottom: 22px; }
   h1 { font-size: clamp(42px, 7vw, 76px); line-height: 1.04; }
   .sub { max-width: 600px; margin: 24px auto 0; font-size: 18px; color: var(--fg-2); }
   .cta { display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; margin-top: 34px; }
-  .btn { display: inline-flex; align-items: center; gap: 9px; font-weight: 600; font-size: 15px; padding: 14px 26px; border-radius: 99px; cursor: pointer; border: 1px solid transparent; transition: all .2s; }
-  .btn-green { background: var(--green); color: #fff; }
-  .btn-green:hover { background: #0b8f40; transform: translateY(-1px); }
+  .btn { display: inline-flex; align-items: center; gap: 9px; font-weight: 500; font-size: 15px; padding: 13px 26px; border-radius: 980px; cursor: pointer; border: 1px solid transparent; transition: all .2s; }
+  .btn-green { background: var(--accent); color: #fff; }
+  .btn-green:hover { filter: brightness(1.06); transform: translateY(-1px); }
   .btn-ghost { background: var(--bg); color: var(--ink); border-color: var(--line-2); }
   .btn-ghost:hover { border-color: var(--ink); }
-  .endpoint { display: inline-flex; align-items: center; gap: 12px; margin-top: 34px; background: var(--alt); border: 1px solid var(--line); border-radius: 99px; padding: 9px 8px 9px 16px; font-size: 13px; }
-  .endpoint code { font-family: var(--mono); color: var(--ink); }
-  .endpoint button { font-family: var(--mono); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--green); background: #fff; border: 1px solid var(--line); border-radius: 99px; padding: 6px 12px; cursor: pointer; }
+  .endpoint { display: inline-flex; align-items: center; gap: 12px; max-width: 100%; margin-top: 34px; background: var(--alt); border: 1px solid var(--line); border-radius: 99px; padding: 9px 8px 9px 16px; font-size: 13px; }
+  .endpoint code { min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); color: var(--ink); }
+  .endpoint button { font-family: var(--mono); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--green); background: var(--surface); border: 1px solid var(--line); border-radius: 99px; padding: 6px 12px; cursor: pointer; }
   .endpoint button:hover { border-color: var(--green); }
 
   /* stat strip */
@@ -279,11 +254,11 @@ export const BASE_CSS = `  :root {
   .stat .v { font-family: var(--display); font-size: 26px; font-weight: 600; margin-top: 8px; }
 
   /* sections */
-  section { padding: 100px 0; }
+  section { padding: var(--band) 0; }
   section.tint { background: var(--alt); }
   .head { text-align: center; margin-bottom: 56px; }
   .head .eyebrow { display: block; margin-bottom: 14px; }
-  .head h2 { font-size: clamp(30px, 4.5vw, 44px); }
+  .head h2 { font-size: clamp(30px, 3.8vw, 50px); }
   .head p { color: var(--fg-2); margin-top: 12px; font-size: 17px; }
 
   .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
@@ -298,7 +273,7 @@ export const BASE_CSS = `  :root {
   .pair .card { display: flex; flex-direction: column; min-width: 0; }
   .pair .card .code { margin-top: auto; }
   .pair .hint { margin-top: 12px; }
-  .card { background: var(--bg); border: 1px solid var(--line); border-radius: 16px; padding: 26px; transition: box-shadow .25s, transform .25s; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 26px; transition: box-shadow .25s, transform .25s; }
   .card:hover { box-shadow: var(--shadow); transform: translateY(-3px); }
   .card .i { font-family: var(--mono); font-size: 12px; color: var(--green); letter-spacing: .1em; }
   .card h3 { font-size: 21px; margin: 12px 0 10px; }
@@ -323,7 +298,7 @@ export const BASE_CSS = `  :root {
   .sbody em { color: var(--ink); font-style: italic; }
   .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0 12px; }
   .tabbtn { font-size: 13px; padding: 8px 15px; border-radius: 99px; border: 1px solid var(--line-2); background: var(--bg); color: var(--fg-2); cursor: pointer; }
-  .tabbtn.active { border-color: var(--green); background: var(--green-soft); color: #0b8f40; font-weight: 600; }
+  .tabbtn.active { border-color: var(--green); background: var(--green-soft); color: var(--green); font-weight: 600; }
   .substep { color: var(--fg-2); font-size: 13.5px; margin-bottom: 12px; }
   .byok { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 14px; }
   .byok summary { cursor: pointer; font-size: 13.5px; font-weight: 500; color: var(--green); list-style: none; }
@@ -331,33 +306,33 @@ export const BASE_CSS = `  :root {
   .byok summary::before { content: "+ "; }
   .byok[open] summary::before { content: "– "; }
   .byok em { font-style: italic; }
-  .code { position: relative; background: #0c0e10; border-radius: 12px; padding: 16px 18px; }
+  .code { position: relative; background: var(--surface-2); border: 1px dashed var(--accent-line); border-radius: 14px; padding: 16px 18px 46px; }
   .code pre { margin: 0; overflow-x: auto; }
-  .code code { font-family: var(--mono); font-size: 12.5px; line-height: 1.6; color: #e6e9ee; white-space: pre; }
-  .code .cpy { position: absolute; top: 10px; right: 10px; background: var(--green); color: #fff; border: none; font-weight: 600; font-size: 11px; padding: 6px 12px; border-radius: 7px; cursor: pointer; }
-  .code .cpy:hover { background: #0b8f40; }
+  .code code { font-family: var(--mono); font-size: 12.5px; line-height: 1.6; color: var(--fg); white-space: pre; }
+  .code .cpy { position: absolute; bottom: 10px; right: 10px; background: var(--surface); color: var(--fg); border: 1px solid var(--line-2); font-weight: 500; font-size: 12px; padding: 8px 14px; border-radius: 980px; cursor: pointer; }
+  .code .cpy:hover { border-color: var(--accent); color: var(--green); }
   .hint { color: var(--fg-3); font-size: 12.5px; margin-top: 10px; }
   .install .note { color: var(--fg-3); font-size: 13.5px; margin-top: 32px; line-height: 1.7; text-align: center; }
   .install .note a { color: var(--green); }
 
   /* footer */
-  footer { border-top: 1px solid var(--line); padding: 48px 0 64px; }
+  footer { background: var(--bg-alt); border-top: 1px solid var(--line); padding: 48px 0 64px; }
   .foot-row { display: flex; justify-content: space-between; align-items: center; gap: 20px; flex-wrap: wrap; }
-  .foot-links { display: flex; gap: 26px; font-size: 14px; color: var(--fg-2); }
+  .foot-links { display: flex; flex-wrap: wrap; gap: 12px 26px; font-size: 14px; color: var(--fg-2); }
   .foot-links a:hover { color: var(--green); }
   .disclaimer { color: var(--fg-3); font-size: 12px; line-height: 1.7; max-width: 660px; margin-top: 26px; }
 
-  .toast { position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%) translateY(16px); background: var(--ink); color: #fff; font-size: 13px; font-weight: 500; padding: 11px 20px; border-radius: 99px; opacity: 0; transition: .25s; z-index: 80; }
+  .toast { position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%) translateY(16px); background: var(--fg); color: var(--bg); font-size: 13px; font-weight: 500; padding: 11px 20px; border-radius: 99px; opacity: 0; transition: .25s; z-index: 80; }
   .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
   .demo-frame { max-width: 980px; margin: 0 auto; border: 1px solid var(--line); border-radius: 18px; overflow: hidden; box-shadow: var(--shadow); background: var(--bg) url('/assets/mcp-demo-poster.png') center/cover no-repeat; }
   .demo-frame video { width: 100%; display: block; aspect-ratio: 16 / 9; opacity: 0; transition: opacity .45s ease; }
   .demo-frame video.playing { opacity: 1; }
-  @media (max-width: 760px) { .grid, .tenets, .pair { grid-template-columns: 1fr; } .svc-grid { grid-template-columns: 1fr; } .svc-grid .card, .svc-grid .card:nth-child(n+4) { grid-column: auto; } .nav-links a:not(.pill) { display: none; } }
+  @media (max-width: 760px) { .grid, .tenets, .pair { grid-template-columns: 1fr; } .svc-grid { grid-template-columns: 1fr; } .svc-grid .card, .svc-grid .card:nth-child(n+4) { grid-column: auto; } }
 `;
 
 export const LANDING_HTML = `<!doctype html>
-<html lang="en">
+<html lang="en" data-variant="daylight">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -366,16 +341,15 @@ export const LANDING_HTML = `<!doctype html>
 <meta property="og:title" content="Clockchain MCP" />
 <meta property="og:description" content="Time your agents can prove. ${TOOL_COUNT} tools, one endpoint." />
 <meta property="og:type" content="website" />
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+${SITE_THEME_LINKS}
 <style>
 ${BASE_CSS}</style>
 </head>
 <body>
-<nav><div class="wrap nav-in">
-  <div class="nav-left"><a class="brand" href="/">${LOGO_SVG}Clockchain</a><span class="tnet">${NETWORK_LABEL}</span></div>
-  <div class="nav-links">
+${SITE_NAV}
+<div class="cc-product"><div class="cc-product-inner">
+  <a class="cc-product-name" href="/">MCP</a><span class="cc-product-label">${NETWORK_LABEL}</span>
+  <nav class="cc-product-links" aria-label="MCP">
     <a href="#demo">Demo</a>
     <a href="#services">Services</a>
     <a href="#handshake">Handshake</a>
@@ -383,13 +357,14 @@ ${BASE_CSS}</style>
     <a href="#install">Install</a>
     <a href="/status"><span class="ndot"></span>Status</a>
     <a href="https://github.com/thetangstr/clockchain-developer-tools">Docs</a>
-    <a class="pill" href="#install">Add to your agent</a>
-  </div>
-</div></nav>
+    <a class="cc-primary" href="#install">Add to your agent</a>
+  </nav>
+</div></div>
 
-<header class="hero"><div class="wrap">
-  <span class="eyebrow">Model Context Protocol · ${NETWORK_LABEL}</span>
-  <h1>Time your agents can <span class="green">prove.</span></h1>
+<header class="hero cc-hero cc-landing-hero"><div class="wrap cc-hero-grid">
+<div>
+  <span class="eyebrow cc-eyebrow">Model Context Protocol · ${NETWORK_LABEL}</span>
+  <h1>Time your agents can <span class="cc-emphasis">prove.</span></h1>
   <p class="sub">Trusted time, proof, identity, handshakes and commitments for any AI agent — ${SERVICE_WORD} services behind one MCP endpoint.</p>
   <div class="cta">
     <a class="btn btn-green" href="#install">Add to your agent</a>
@@ -399,6 +374,15 @@ ${BASE_CSS}</style>
     <code>mcp.clockchain.network/mcp</code>
     <button onclick="copyText('https://mcp.clockchain.network/mcp','Endpoint copied')">Copy</button>
   </div>
+</div>
+  <div class="cc-hero-card" id="demo">
+    <span class="eyebrow">See it work</span>
+    <h2>Anchor, verify, tamper-detect — live</h2>
+    <div class="demo-frame">
+    <video id="demoVideo" src="/assets/mcp-demo.mp4" poster="/assets/mcp-demo-poster.png" loop muted playsinline preload="metadata"></video>
+  </div>
+    <p>An agent acts, the action is anchored on a real ${NETWORK_WORD} block, the receipt verifies — and a one-byte change is rejected.</p>
+  </div>
 </div></header>
 
 <div class="strip"><div class="wrap strip-in">
@@ -407,17 +391,6 @@ ${BASE_CSS}</style>
   <div class="stat"><div class="k">Transport</div><div class="v">StreamableHTTP</div></div>
   <div class="stat"><div class="k">Network</div><div class="v">${NETWORK_LABEL}</div></div>
 </div></div>
-
-<section id="demo"><div class="wrap">
-  <div class="head">
-    <span class="eyebrow">See it work</span>
-    <h2>Anchor, verify, tamper-detect — live</h2>
-    <p>An agent acts, the action is anchored on a real ${NETWORK_WORD} block, the receipt verifies — and a one-byte change is rejected.</p>
-  </div>
-  <div class="demo-frame">
-    <video id="demoVideo" src="/assets/mcp-demo.mp4" poster="/assets/mcp-demo-poster.png" loop muted playsinline preload="metadata"></video>
-  </div>
-</div></section>
 
 <section class="tint" id="services"><div class="wrap">
   <span id="modules"></span>
@@ -507,7 +480,7 @@ ${BASE_CSS}</style>
 
 <footer><div class="wrap">
   <div class="foot-row">
-    <a class="brand" href="/">${LOGO_SVG}Clockchain</a>
+    <a class="cc-brand" href="/">${SITE_LOGO}</a>
     <div class="foot-links">
       <a href="/clock-tools">Clock tools</a>
       <a href="/handshake/sop">Handshake SOP</a>
