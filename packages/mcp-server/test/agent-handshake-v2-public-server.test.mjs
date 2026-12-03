@@ -780,5 +780,12 @@ test("mismatch guidance and both onboarding guides preserve the operator's exact
     assert.match(body, /@d4d\.group\/local-adapter@2\.1\.12/);
     assert.doesNotMatch(body, /then resubmit verbatim|then resubmit\)|run shellCommandFetch verbatim|helperStep\.shellCommand verbatim/i);
   }
-  assert.equal(buildV2Manifest(pin).adapter.install, "npx -y @d4d.group/local-adapter@2.1.12");
+});
+
+test("the public manifest directs automated installers through the same reviewed lockfile as the operator guide", () => {
+  const {adapter} = buildV2Manifest(pin);
+  assert.equal(adapter.install, "npm ci --ignore-scripts");
+  assert.equal(adapter.version, "2.1.12");
+  assert.equal(adapter.integrity, "sha512-/Omda17wacjr9YFVCVPDd1wtEubptIdjc5AlW3pPB0XTquqdgJfigu0mXwJIiEKKyaFBgnhliDW1UpBqogMQ3Q==");
+  assert.equal(adapter.installGuide, "https://mcp.clockchain.network/handshake/sop.txt");
 });

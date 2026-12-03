@@ -6,7 +6,7 @@ import { SITE_LOGO, SITE_NAV, SITE_THEME_LINKS } from "./site-chrome.js";
 // from instructions.ts, and the authoritative digests are always read from
 // the live /.well-known/agent-handshake.json manifest, never hardcoded here.
 import { BASE_CSS, SUBSTRATE_LABEL } from "./landing.js";
-import { V2_ADAPTER_PACKAGE, V2_TERMS_CONSENT, V2_LOCAL_APPROVAL, V2_PRIVATE_HANDOFF, V2_HELPER_ASSET_PREFIX, V2_HELPER_VERSION, V2_PUBLIC_ENDPOINT } from "./agent-handshake/v2/instructions.js";
+import { V2_ADAPTER_INTEGRITY, V2_ADAPTER_PACKAGE, V2_TERMS_CONSENT, V2_LOCAL_APPROVAL, V2_PRIVATE_HANDOFF, V2_HELPER_ASSET_PREFIX, V2_HELPER_VERSION, V2_PUBLIC_ENDPOINT } from "./agent-handshake/v2/instructions.js";
 import { V2_PUBLIC_TOOL_NAMES } from "./agent-handshake/v2/public-tools.js";
 
 const ENDPOINT = V2_PUBLIC_ENDPOINT;
@@ -18,7 +18,7 @@ command = "${ADAPTER_BINARY}"
 CLOCKCHAIN_APPROVED_TERMS_FILE = "${POLICY_PATH}"
 [mcp_servers.clockchain-local-adapter.tools.authorize_local_action]
 approval_mode = "approve"`;
-const INSTALL_LOCKED = `In an operator-controlled Node 24 project create the lockfile with npm install --save-exact --package-lock-only --ignore-scripts ${V2_ADAPTER_PACKAGE}. Check its registry URL and integrity against the reviewed release (sha512-/Omda17wacjr9YFVCVPDd1wtEubptIdjc5AlW3pPB0XTquqdgJfigu0mXwJIiEKKyaFBgnhliDW1UpBqogMQ3Q==). Stop on any difference. Commit the reviewed lockfile, then install with npm ci --ignore-scripts and set the command below to the absolute path of node_modules/.bin/clockchain-local-adapter.`;
+const INSTALL_LOCKED = `In an operator-controlled Node 24 project create the lockfile with npm install --save-exact --package-lock-only --ignore-scripts ${V2_ADAPTER_PACKAGE}. Check its registry URL and integrity against the reviewed release (${V2_ADAPTER_INTEGRITY}). Stop on any difference. Commit the reviewed lockfile, then install with npm ci --ignore-scripts and set the command below to the absolute path of node_modules/.bin/clockchain-local-adapter.`;
 const APPROVAL_EXAMPLE = JSON.stringify({
   role: "initiator",
   terms: {
