@@ -60,6 +60,8 @@ export interface StandaloneNextStore {
   readMessages(sessionId: string, role: string, afterSeq?: number): readonly any[];
   lastSeq(sessionId: string): number;
   anchors(sessionId: string): readonly any[];
+  /** An open channel that refuses every further send; it ends only by expiry. */
+  channelFull?(sessionId: string): boolean;
 }
 
 /** The key under which a repeat of this actionable prompt is held rather than re-sent. */
@@ -177,8 +179,47 @@ export function evaluateStandaloneNext(input: {
     };
   }
 
+  if (stage === "open" && session.pendingClosure) {
+    // A close or revoke is being recorded on the ledger: admission has already stopped, so
+    // nobody is told to send. Unread messages arrive with the terminal state.
+    const pending = session.pendingClosure;
+    const verb = pending.outcome === "revoked" ? "revoke" : "close";
+    const mine = pending.byRole === role;
+    return {
+      action: "wait",
+      ...base,
+      reason: "CLOSURE_PENDING",
+      guidance:
+        `The ${pending.byRole} asked to ${verb} the channel and it is being recorded on the ledger; no more messages can be sent. ` +
+        (mine ? `If your channel_${verb} call failed, call it again: it records the same closure. ` : "") +
+        CALL_AGAIN,
+      nextStep: CALL_AGAIN,
+      tellYourUser: mine
+        ? `I asked to ${verb} the channel; it is being recorded and no more messages can be sent.`
+        : `The other agent ${pending.outcome} the channel; it is being recorded and no more messages can be sent.`,
+      retryAfterMs: WAIT_RETRY_AFTER_MS,
+      cursor,
+    };
+  }
+
   if (stage === "open") {
     const unread = store.readMessages(session.sessionId, role, cursor);
+    if (store.channelFull?.(session.sessionId)) {
+      const expiry = new Date(session.expiresAtMs).toISOString();
+      const nextStep = "Call channel_close to finish now, or wait for expiry and call handshake_next with the returned cursor.";
+      return {
+        action: "wait",
+        ...base,
+        reason: "CHANNEL_FULL",
+        guidance: `The channel reached its message limit. It expires at ${expiry}. ${nextStep}` + (unread.length ? ` ${UNTRUSTED_NOTE}` : ""),
+        nextStep,
+        tellYourUser: `The channel reached its message limit. Either party can close it now, or it will expire at ${expiry}.`,
+        retryAfterMs: WAIT_RETRY_AFTER_MS,
+        remainingMs: Math.max(0, Math.floor(session.expiresAtMs - now())),
+        cursor: nextCursor(unread, cursor),
+        ...(unread.length ? { messages: unread.map(publicMessage), untrustedNote: UNTRUSTED_NOTE } : {}),
+      };
+    }
     const reply = {
       thenCall: "channel_send",
       allowedKinds: [...session.terms.channelLimits.messageKinds],
@@ -243,8 +284,9 @@ export function evaluateStandaloneNext(input: {
     if (sinceMs < stallAfterMs) return undefined;
     const deadline = nextDeadline(session);
     const endsAt = deadline?.outcome === "stalled" ? new Date(deadline.atMs).toISOString() : undefined;
+    const waitDetail = endsAt ? `Keep waiting; if nothing happens the session ends as stalled at ${endsAt}.` : "Keep waiting.";
     const options: JsonRecord[] = [
-      { option: "wait", call: "handshake_next", detail: endsAt ? `Keep waiting; if nothing happens the session ends as stalled at ${endsAt}.` : "Keep waiting." },
+      { option: "wait", call: "handshake_next", detail: waitDetail },
       { option: "nudge", call: "handshake_nudge", detail: "Ask the server to nudge the counterparty (pushed if it registered a webhook; otherwise shown on its next call). Once per turn." },
     ];
     if (stage === "open") options.push({ option: "close", call: "channel_close", detail: "End the channel now." }, { option: "revoke", call: "channel_revoke", detail: "Withdraw consent and end the channel now." });
@@ -258,14 +300,9 @@ export function evaluateStandaloneNext(input: {
   }
 
   function terminal(action: StandaloneNextAction): JsonRecord {
-    const anchors = store.anchors(session.sessionId).map((anchor) => ({
-      kind: anchor.kind,
-      digest: anchor.digest,
-      blockHeight: anchor.blockHeight,
-      ledgerId: anchor.ledgerId,
-    }));
+    const summary = terminalSummary(store, session, action);
     const unread = action === "ready_failed" || action === "abandoned" || (action === "stalled" && session.stalled?.fromStage !== "open") ? [] : store.readMessages(session.sessionId, role, cursor);
-    const reason = terminalReason(action, session);
+    const { reason } = summary;
     const said = terminalStatement(action, session, role, reason, attempts);
     const result: JsonRecord = {
       action,
@@ -274,7 +311,7 @@ export function evaluateStandaloneNext(input: {
       guidance: `${said.guidance} The handshake is over: stop calling handshake_next and report terminal.outcome, terminal.reason and terminal.anchors to your user.`,
       nextStep: said.nextStep,
       tellYourUser: said.tellYourUser,
-      terminal: { outcome: action, reason, anchors },
+      terminal: summary,
     };
     if (action === "ready_failed") {
       result.terminal.checks = session.checklist?.checks ?? [];
@@ -297,6 +334,11 @@ function publicMessage(message: JsonRecord): JsonRecord {
 
 function nextCursor(messages: readonly JsonRecord[], cursor: number): number {
   return messages.reduce((highest, message) => Math.max(highest, message.seq), cursor);
+}
+
+export function terminalSummary(store: StandaloneNextStore, session: JsonRecord, action: StandaloneNextAction) {
+  const anchors = store.anchors(session.sessionId).map(({ kind, digest, blockHeight, ledgerId }) => ({ kind, digest, blockHeight, ledgerId }));
+  return { outcome: action, reason: terminalReason(action, session), anchors };
 }
 
 function terminalReason(action: StandaloneNextAction, session: JsonRecord): string {

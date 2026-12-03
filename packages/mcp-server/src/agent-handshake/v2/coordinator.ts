@@ -1966,13 +1966,8 @@ export function createRuntimeV2Coordinator(env: Record<string, string | undefine
     relay,
     stateStore: createIsolatedHandshakeStateStore(env.AGENT_HANDSHAKE_V2_STATE_FILE),
     recoverEip191Address: ({ bytes, signatureHex }) => recoverEip191Address({ bytes, signatureHex, rpcUrl }),
-    registrationFundingReady: async ({ address }) => {
-      try {
-        return await readEvmBalance({ address, rpcUrl, expectedChainId: SEPOLIA_CHAIN_ID }) >= MIN_REGISTRATION_BALANCE_WEI;
-      } catch {
-        return false;
-      }
-    },
+    registrationFundingReady: async ({ address }) =>
+      await readEvmBalance({ address, rpcUrl, expectedChainId: SEPOLIA_CHAIN_ID }) >= MIN_REGISTRATION_BALANCE_WEI,
     resolveRegistration: async ({ address, fromBlock }) => {
       const found = await resolveOwnedAgentRegistration({
         address, fromBlock, registryAddress: "0x8004a818bfb912233c491871b3d84c89a494bd9e", rpcUrl, expectedChainId: SEPOLIA_CHAIN_ID,

@@ -186,6 +186,8 @@ export function durableFileDamaged(path: string, schema: string, maxBytes: numbe
 export interface DurableJsonFile<T> {
   /** The stored value, or undefined when no file exists yet. Throws DurableStateError on unrecoverable corruption. */
   load(): T | undefined;
+  /** Whether the last load() returned the `.bak` copy (an older snapshot than the last write). */
+  readonly loadedFromBackup: boolean;
   /** Persist `snapshot()` now (synchronously) or coalesced. */
   save(kind: "now" | "soon"): void;
   /** Write any coalesced change immediately. */
@@ -218,6 +220,7 @@ export function createDurableJsonFile<T>(options: {
   let timer: NodeJS.Timeout | undefined;
   // Set when the main file failed validation: it must never be rotated over the good `.bak`.
   let mainCorrupt = false;
+  let loadedFromBackup = false;
   let unregister: (() => void) | undefined;
 
   const readValid = (file: string): T => readDurableFile(file, schema, maxBytes, options.validate);
@@ -255,7 +258,12 @@ export function createDurableJsonFile<T>(options: {
   }
 
   return {
+    get loadedFromBackup(): boolean {
+      return loadedFromBackup;
+    },
+
     load(): T | undefined {
+      loadedFromBackup = false;
       if (!existsSync(path) && !existsSync(backup)) return undefined;
       if (existsSync(path)) {
         try {
@@ -271,6 +279,7 @@ export function createDurableJsonFile<T>(options: {
         try {
           const value = readValid(backup);
           log("handshake_state_restored_from_backup", { path, backup });
+          loadedFromBackup = true;
           return value;
         } catch (error) {
           log("handshake_state_corrupt", { path: backup, reason: reason(error) });

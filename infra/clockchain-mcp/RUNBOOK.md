@@ -4,8 +4,8 @@ This deployment keeps the existing EC2, Docker Compose, and Caddy edge. Caddy is
 the only public ingress. The authenticated MCP remains at `/mcp`; the isolated
 eight-tool stakeholder handshake is at `/handshake/mcp`; `/health` stays public.
 `/handshake/mcp` and `/next/handshake/mcp` both route to this build (Caddyfile;
-the published endpoint is `/next/handshake/mcp`). The frozen 2.1.6 ACM4 demo
-instance stays reachable at `/acm4/*` for rollback.
+the published endpoint is `/next/handshake/mcp`). Caddy retains the legacy `/acm4/*` route. Its 2.1.6
+demo backend is retired. To recover a release, follow the Rollback procedure below.
 
 ## Required SSM parameters
 
@@ -196,7 +196,7 @@ GET https://mcp.clockchain.network/health                         -> 200
 GET https://mcp-aws.clockchain.network/health                     -> 200
 GET https://mcp.clockchain.network/.well-known/agent-handshake.json -> 200 and the approved release pin
 POST https://mcp.clockchain.network/handshake/mcp                 -> MCP initialize on the current build (no creds)
-POST https://mcp.clockchain.network/next/handshake/mcp            -> MCP initialize on the current build (no creds); the frozen 2.1.6 instance is at /acm4/*
+POST https://mcp.clockchain.network/next/handshake/mcp            -> MCP initialize on the current build (no creds)
 POST https://mcp.clockchain.network/mcp                           -> still requires authenticated MCP credentials
 ```
 
@@ -265,9 +265,11 @@ for Shadow, which needs more care.
 **Restore.** Stop `mcp`, extract into the volume keeping ownership and modes (`tar xzpf`), start
 `mcp`. Files readable by group/other are refused.
 
-**Boot.** Sessions are restored oldest first, bounded (20,000 sessions / 1 GiB, logged as
-`handshake_state_restore_bounded` if exceeded), and `handshake_state_restored` logs the count and
-time. Leftover `*.tmp` files are removed and `*.corrupt-*` copies older than 7 days are deleted. A
+**Boot.** Standalone selects the most recently saved snapshots within 20,000 candidates and
+a 1 GiB read budget covering snapshots, their backups, and message logs. It restores the selected
+sessions in creation order. `handshake_state_restore_bounded` reports a skipped candidate.
+Skipped state stays on disk and can be recovered on a later boot. `handshake_state_restored`
+reports the restored session count and elapsed time. Leftover `*.tmp` files are removed and `*.corrupt-*` copies older than 7 days are deleted. A
 readiness check interrupted by the restart is rolled back and its invitation returned. Deadlines are
 judged on consensus time only: until the consensus clock syncs after boot, no session is ended by a
 clock and open-channel calls answer a retryable `HANDSHAKE_TEMPORARILY_UNAVAILABLE`.
@@ -296,6 +298,9 @@ one, so an admission loop in the logs names the exact refusal.
 **Staging.** The staging container (`/opt/clockchain-mcp/staging-compose.yml`, not in this repo)
 has no state volume. Test restarts there with `docker restart` (keeps the container filesystem),
 not by recreating the container, and set `HANDSHAKE_STATE_DIR` to a path inside it.
+Pin `STANDALONE_PUBLIC_ENDPOINT=https://mcp.clockchain.network/staging/connect/mcp` in the
+staging service environment. After deployment, check that
+`/staging/.well-known/standalone-handshake.json` advertises that URL.
 
 ## Hosted Shadow and sign-in
 

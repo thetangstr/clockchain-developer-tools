@@ -11,8 +11,8 @@ import { getAddress, keccak256 } from "viem";
 
 import { FINGERPRINT_HEX_LENGTH, addressFor, keyFingerprint, parseAddress } from "../dist/standalone-handshake/address.js";
 import { createStandaloneCoordinator } from "../dist/standalone-handshake/coordinator.js";
-import { createMailboxStore, MAX_MAILBOXES_PER_CLIENT, MAX_MAILBOXES_PER_KEY, MAX_MAILBOX_EVENTS, MAX_PENDING_PER_MAILBOX, MAX_PENDING_PER_SOURCE } from "../dist/standalone-handshake/mailbox-store.js";
-import { clientBucket, createStandaloneHttpHandler } from "../dist/standalone-handshake/public-server.js";
+import { createMailboxStore, MAILBOX_IDLE_TTL_MS, MAX_MAILBOXES_PER_CLIENT, MAX_MAILBOXES_PER_KEY, MAX_MAILBOX_EVENTS, MAX_PENDING_PER_MAILBOX, MAX_PENDING_PER_SOURCE } from "../dist/standalone-handshake/mailbox-store.js";
+import { clientBucket, createStandaloneHttpHandler, standaloneClientIp } from "../dist/standalone-handshake/public-server.js";
 import { createHandleMap } from "../dist/handshake-core/handle-map.js";
 import { validTerms } from "./helpers/standalone-fixtures.mjs";
 import { canonicalJson, fakeLedger, newSessionKey, recoverLocally, sha256Hex, verifyAndSign } from "./helpers/standalone-signer.mjs";
@@ -441,14 +441,62 @@ test("fix 4: one live listen handle per mailbox; re-claim revokes the old one; a
 
   const map = createHandleMap({ label: "t/l", prefix: "csla_", limit: 2, now: () => 1_000, evictWhenFull: true });
   const a1 = map.issue("slt_" + "a".repeat(40), 5_000, { group: "a" });
-  map.issue("slt_" + "b".repeat(40), 9_000, { group: "b" });
+  const b = map.issue("slt_" + "b".repeat(40), 9_000, { group: "b" });
   const a2 = map.issue("slt_" + "c".repeat(40), 9_000, { group: "a" });
   assert.equal(map.resolve(a1), undefined, "same group: the previous handle is revoked");
   assert.equal(map.size(), 2);
+  assert.ok(map.resolve(b, 10_000), "listener activity refreshes the lease");
   const d = map.issue("slt_" + "d".repeat(40), 9_000, { group: "d" });
   assert.match(d, /^csla_/, "full: evicts rather than refusing");
   assert.equal(map.size(), 2);
-  void a2;
+  assert.ok(map.resolve(b), "the active owner keeps its handle");
+  assert.equal(map.resolve(a2), undefined, "the less recently active handle is evicted");
+});
+
+test("mapped IPv4 clients retain their own address through a trusted proxy", () => {
+  for (const mapped of ["::ffff:198.51.100.7", "0:0:0:0:0:FFFF:c633:6407"]) {
+    assert.equal(clientBucket(mapped), "198.51.100.7");
+    const client = standaloneClientIp({ "x-forwarded-for": mapped }, "::ffff:127.0.0.1", "127.0.0.1");
+    assert.equal(client, "198.51.100.7");
+  }
+  assert.equal(clientBucket("::ffff:0:c633:6407"), "0:0:0:0::/64");
+});
+
+test("mailbox network capacity survives restart, while the owner can still reclaim", (t) => {
+  const stateDir = mkdtempSync(join(tmpdir(), "mailbox-network-limit-"));
+  const options = { now: () => T, stateDir, maxMailboxesPerNetwork: 1 };
+  let store = createMailboxStore(options);
+  t.after(() => store.close());
+  const first = { address: "one", ownerKey: "first", client: clientBucket("2001:db8:1:2::10"), allow: null, block: [] };
+  const second = { ...first, address: "two", ownerKey: "second", client: clientBucket("2001:db8:1:5::10") };
+  const { token, mailbox } = store.claim(first);
+  // A pre-upgrade file has the exact client digest but no wider network digest.
+  delete mailbox.networkDigest;
+  store.authenticate(token);
+  store.close();
+  store = createMailboxStore(options);
+  assert.equal(store.authenticate(token, second.client).networkDigest, undefined);
+  assert.match(store.authenticate(token, first.client).networkDigest, /^[0-9a-f]{64}$/);
+  store.close();
+  store = createMailboxStore(options);
+  assert.throws(() => store.claim(second), /TOO_MANY_ADDRESSES_FOR_NETWORK/);
+  assert.ok(store.authenticate(store.claim(first).token));
+  assert.ok(store.claim({ ...second, client: clientBucket("2001:db8:2:5::10") }).token);
+});
+
+test("a new mailbox can take an expired slot before the next sweep, while active owners keep their slot", (t) => {
+  let now = T;
+  const store = createMailboxStore({ now: () => now, maxMailboxes: 1 });
+  t.after(() => store.close());
+  const claim = { address: "one", ownerKey: "first", allow: null, block: [], client: "c1" };
+  const second = { ...claim, address: "two", ownerKey: "second", client: "c2" };
+  const firstToken = store.claim(claim).token;
+  now += MAILBOX_IDLE_TTL_MS - 1;
+  assert.throws(() => store.claim(second), /MAILBOXES_FULL/);
+  assert.ok(store.authenticate(firstToken));
+  now += MAILBOX_IDLE_TTL_MS;
+  assert.ok(store.claim(second).token);
+  assert.equal(store.authenticate(firstToken), undefined);
 });
 
 test("fix 5: listen rate limit per client (IPv6 by /64), mailbox caps per key and per client, per-source pending cap, small event cap", async () => {

@@ -808,7 +808,8 @@ test("deployment runbook fixes the release order, secret boundary, canaries, and
   assert.match(source, /\/health/);
   assert.match(source, /\/\.well-known\/agent-handshake\.json/);
   assert.match(source, /\/handshake\/mcp/);
-  // /handshake/mcp serves the current build (Caddyfile); the frozen 2.1.6 instance is at /acm4/*.
+  // Both public handshake routes serve the current build. The legacy demo backend is retired.
+  assert.doesNotMatch(source, /stays reachable at `\/acm4/);
   assert.doesNotMatch(source, /`\/handshake\/mcp` routes to the\s+frozen|ACM4-pinned demo/);
   // The box fetches from the public mirror, so a merged commit is pushed there before deploying.
   assert.match(source, /thetangstr\/clockchain-developer-tools[\s\S]*fast-forward push[\s\S]*before any SSM call/);

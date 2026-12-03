@@ -197,8 +197,9 @@ export function normalizeStandaloneClosure(value: unknown): Readonly<JsonRecord>
   const item = exact(value, ["schema", "protocol", "sessionId", "outcome", "byRole", "closedAtMs", "externalBusinessActionPerformed"]);
   if (item.schema !== "clockchain.standalone-handshake-closure/v1" || item.protocol !== STANDALONE_HANDSHAKE_PROTOCOL) invalid();
   // "stalled": a turn deadline passed on an open channel (F3); byRole is the party that did not act.
-  if (!UUID.test(item.sessionId) || !["closed", "revoked", "stalled"].includes(item.outcome)) invalid();
-  if (!ROLES.includes(item.byRole)) invalid();
+  // "expired": the channel reached its consented duration; the clock ended it, so byRole is null.
+  if (!UUID.test(item.sessionId) || !["closed", "revoked", "stalled", "expired"].includes(item.outcome)) invalid();
+  if (item.outcome === "expired" ? item.byRole !== null : !ROLES.includes(item.byRole)) invalid();
   if (!decimalWithin(item.closedAtMs, 0n, 99999999999999n)) invalid();
   if (item.externalBusinessActionPerformed !== false) invalid();
   return Object.freeze(item);

@@ -283,7 +283,8 @@ test("next revoked and expired are terminal with their own reasons", async () =>
   const e = await expiredHarness.next(expired.a);
   assert.equal(e.action, "expired");
   assert.equal(e.terminal.reason, "DURATION_ELAPSED");
-  assert.deepEqual(e.terminal.anchors.map((anchor) => anchor.kind), ["terms-readiness", "consent", "open"]);
+  // Expiry is a closure/v1 outcome: it is anchored before either party is told.
+  assert.deepEqual(e.terminal.anchors.map((anchor) => anchor.kind), ["terms-readiness", "consent", "open", "expiry-closure"]);
 });
 
 test("next ready_failed: a failure the Responder cannot fix is terminal at once for both roles", async () => {

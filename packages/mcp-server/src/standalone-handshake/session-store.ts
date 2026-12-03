@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, ftruncateSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, ftruncateSync, lstatSync, openSync, readdirSync, readSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { appendDurableLine, cleanStaleFiles, createDurableJsonFile, DurableStateError, type DurableJsonFile } from "../handshake-core/durable-store.js";
@@ -53,8 +53,8 @@ export const BODY_RETENTION_MS = 24 * 60 * 60_000;
 export const MAX_SESSION_FILE_BYTES = 8 * 1024 * 1024;
 // Bound on one session's message log. A send that would pass it is refused (STORAGE_FULL).
 export const MAX_MESSAGE_LOG_BYTES = 256 * 1024 * 1024;
-// Boot bounds: at most this many session files, and this many snapshot bytes, are restored
-// (newest first); anything beyond is logged and left on disk.
+// Boot budgets cover snapshot candidates (including their fallback copies) and message logs.
+// Prefer the most recently saved snapshots; unselected files stay on disk for recovery.
 export const MAX_RESTORE_SESSIONS = 20_000;
 export const MAX_RESTORE_BYTES = 1024 * 1024 * 1024;
 const SESSION_FILE_SCHEMA = "clockchain.standalone-handshake-session/v1";
@@ -81,7 +81,7 @@ export class StandaloneTransientClockError extends Error {
 }
 
 export class StandaloneAdmissionError extends Error {
-  constructor(readonly reason: string) {
+  constructor(readonly reason: string, readonly terminal?: Record<string, unknown>) {
     super(`Standalone handshake admission refused: ${reason}`);
     this.name = "StandaloneAdmissionError";
   }
@@ -108,6 +108,8 @@ export function createStandaloneSessionStore(options: {
    */
   stateDir?: string;
   coalesceMs?: number;
+  maxRestoreSessions?: number;
+  maxRestoreBytes?: number;
 } = {}) {
   const now = options.now ?? Date.now;
   // Housekeeping (TTL eviction, invitation expiry) is resource management, not a
@@ -194,31 +196,61 @@ export function createStandaloneSessionStore(options: {
   function loadMessageLog(sessionId: string): any[] {
     const path = messageLogPath(sessionId);
     if (path === undefined || !existsSync(path)) return [];
-    if ((statSync(path).mode & 0o077) !== 0) throw new DurableStateError(`${path} is readable by others`);
-    const raw = readFileSync(path);
-    const complete = raw.lastIndexOf(0x0a) + 1;
-    if (complete < raw.length) {
-      const fd = openSync(path, "r+");
-      try {
-        ftruncateSync(fd, complete);
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
-      }
-      console.error(JSON.stringify({ event: "handshake_state_log_truncated", sessionId, droppedBytes: raw.length - complete }));
-    }
+    const stat = lstatSync(path);
+    if (!stat.isFile() || (stat.mode & 0o077) !== 0 || stat.size > MAX_MESSAGE_LOG_BYTES) throw new DurableStateError(`${path} is not a bounded private message log`);
+    // A 16 KiB admitted body can expand sixfold when JSON escapes control characters.
+    // Reassemble bytes across chunks before decoding, including split UTF-8 characters.
+    const maxLineBytes = 128 * 1024;
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    let tail = Buffer.alloc(0);
+    let lineBytes = 0;
+    let consumed = 0;
+    let complete = 0;
+    let lineNumber = 0;
     const messages: any[] = [];
-    const lines = raw.subarray(0, complete).toString("utf8").split("\n");
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index];
-      if (line === "") continue;
-      try {
-        const message = JSON.parse(line);
-        if (typeof message?.seq !== "number" || message.seq !== messages.length + 1) throw new Error("out of sequence");
-        messages.push(Object.freeze(message));
-      } catch {
-        throw new DurableStateError(`${path} is corrupt at line ${index + 1}`);
+    const fd = openSync(path, "r");
+    try {
+      for (;;) {
+        const n = readSync(fd, chunk, 0, chunk.length, null);
+        if (n === 0) break;
+        let start = 0;
+        while (start < n) {
+          const newline = chunk.subarray(0, n).indexOf(0x0a, start);
+          const end = newline === -1 ? n : newline;
+          const part = chunk.subarray(start, end);
+          lineBytes += part.length;
+          if (lineBytes <= maxLineBytes && part.length > 0) tail = Buffer.concat([tail, part]);
+          if (newline === -1) break;
+          lineNumber++;
+          if (lineBytes > maxLineBytes) throw new DurableStateError(`${path} has an oversized record at line ${lineNumber}`);
+          if (lineBytes > 0) {
+            try {
+              const message = JSON.parse(tail.toString("utf8"));
+              if (message?.seq !== messages.length + 1) throw new Error("out of sequence");
+              messages.push(Object.freeze(message));
+            } catch {
+              throw new DurableStateError(`${path} is corrupt at line ${lineNumber}`);
+            }
+          }
+          complete = consumed + newline + 1;
+          lineBytes = 0;
+          tail = Buffer.alloc(0);
+          start = newline + 1;
+        }
+        consumed += n;
       }
+    } finally {
+      closeSync(fd);
+    }
+    if (complete < consumed) {
+      const repair = openSync(path, "r+");
+      try {
+        ftruncateSync(repair, complete);
+        fsyncSync(repair);
+      } finally {
+        closeSync(repair);
+      }
+      console.error(JSON.stringify({ event: "handshake_state_log_truncated", sessionId, droppedBytes: consumed - complete }));
     }
     return messages;
   }
@@ -348,9 +380,16 @@ export function createStandaloneSessionStore(options: {
     persistAfterSettle.clear();
   }
 
+  function isChannelFull(session: any): boolean {
+    return session.stage === "open" && session.messages.length >= maxMessagesPerSession;
+  }
+
   function expireIfDueInner(session: any): void {
-    const deadline = nextDeadline(session);
+    let deadline = nextDeadline(session);
     if (deadline === undefined) return;
+    // A full channel refuses every send (CHANNEL_FULL), so a missed turn is never the stall of
+    // the party whose turn it is: only expiry ends it.
+    if (deadline.outcome === "stalled" && isChannelFull(session)) deadline = { atMs: session.expiresAtMs, outcome: "expired" };
     // Ending a session is a protocol judgment: it is made on protocol (consensus) time only,
     // never on the wall-clock fallback. After a restart the consensus clock is briefly
     // unsynced; a drift between it and the wall clock must not end a restored session.
@@ -362,9 +401,11 @@ export function createStandaloneSessionStore(options: {
       return;
     }
     if (current < deadline.atMs) return;
-    // A closure pinned before the deadline wins: channel_close/revoke is mid-anchor, so the
-    // session completes as closed/revoked and never also stalls (one closure anchor only).
-    if (deadline.outcome === "stalled" && pendingClosures.has(session.sessionId)) return;
+    // A closure pinned before the deadline holds the clock for good: admission stopped when it
+    // was pinned (so no party can be blamed for a missed turn), and the session completes as
+    // closed/revoked when that closure reaches the ledger, never also stalling or expiring (one
+    // closure anchor only). The coordinator keeps retrying it (settleDuePin).
+    if ((deadline.outcome === "stalled" || deadline.outcome === "expired") && pendingClosures.has(session.sessionId)) return;
     const fromStage = session.stage;
     if (deadline.outcome === "abandoned" && !ABANDONABLE_STAGES.has(fromStage)) return;
     markEnded(session);
@@ -439,7 +480,7 @@ export function createStandaloneSessionStore(options: {
     }
   }
 
-  function restoreSession(record: any): void {
+  function restoreSession(record: any, fromBackup = false): void {
     const messages = loadMessageLog(record.sessionId);
     const session = { ...record, messages, prompted: new Set(record.prompted), noticeKeys: new Set(record.noticeKeys) };
     // A message appended just before a crash, whose snapshot update was lost, still counts:
@@ -464,7 +505,16 @@ export function createStandaloneSessionStore(options: {
     sessions.set(session.sessionId, session);
     for (const role of ROLES) if (typeof session.auth[role] === "string") tokens.set(session.auth[role], { sessionId: session.sessionId, role });
     if (session.invitation) invitations.set(session.invitation.digest, { sessionId: session.sessionId, expiresAtMs: session.invitation.expiresAtMs });
-    if (session.pendingClosure) pendingClosures.set(session.sessionId, session.pendingClosure);
+    if (session.pendingClosure) {
+      // A pin may be on the ledger unless a file this build wrote says its write was never
+      // sent: older builds persisted the pin only after anchoring began (no marker), and a
+      // .bak is a snapshot older than the last write, so either counts as attempted.
+      if (session.pendingClosureWriteAttempted !== false || fromBackup) session.pendingClosureWriteAttempted = true;
+      pendingClosures.set(session.sessionId, session.pendingClosure);
+      // Older builds let the clock end a session despite a pending closure (expiry was not
+      // held). The coordinator reconciles it before anchoring any clock closure.
+      if (session.stage !== "open") console.error(JSON.stringify({ event: "handshake_state_leftover_closure_pin", sessionId: session.sessionId, stage: session.stage }));
+    }
   }
 
   if (sessionDir !== undefined) {
@@ -477,15 +527,31 @@ export function createStandaloneSessionStore(options: {
         if (match) ids.add(match[1]);
       }
     }
-    const records: any[] = [];
-    let restoredBytes = 0;
     const started = Date.now();
-    for (const sessionId of ids) {
+    // Reserve the worst-case bytes before parsing: a bad main may fall back to its backup.
+    const candidates = [...ids].map(sessionId => {
+      const main = join(sessionDir, `${sessionId}.json`);
+      const current = lstatSync(main, { throwIfNoEntry: false });
+      const backup = lstatSync(`${main}.bak`, { throwIfNoEntry: false });
+      const log = lstatSync(join(sessionDir, `${sessionId}.messages.jsonl`), { throwIfNoEntry: false });
+      return { sessionId, modified: current?.mtimeMs ?? backup?.mtimeMs ?? 0, bytes: (current?.size ?? 0) + (backup?.size ?? 0) + (log?.size ?? 0) };
+    }).sort((a, b) => b.modified - a.modified || a.sessionId.localeCompare(b.sessionId));
+    const records: any[] = [];
+    const fromBackup = new Set<string>();
+    const countCap = options.maxRestoreSessions ?? MAX_RESTORE_SESSIONS;
+    const byteCap = options.maxRestoreBytes ?? MAX_RESTORE_BYTES;
+    let attempted = 0;
+    let restoredBytes = 0;
+    for (const { sessionId, bytes } of candidates) {
+      if (attempted >= countCap) break;
+      if (bytes > byteCap - restoredBytes) continue;
+      attempted++;
+      restoredBytes += bytes;
       try {
-        const main = join(sessionDir, `${sessionId}.json`);
-        restoredBytes += existsSync(main) ? statSync(main).size : 0;
-        const record = sessionFile(sessionId)!.load();
+        const file = sessionFile(sessionId)!;
+        const record = file.load();
         if (record !== undefined && record.sessionId === sessionId) records.push(record);
+        if (file.loadedFromBackup) fromBackup.add(sessionId);
       } catch (error) {
         // One unreadable session never takes the others down; it stays on disk for an operator.
         if (!(error instanceof DurableStateError)) throw error;
@@ -497,13 +563,12 @@ export function createStandaloneSessionStore(options: {
     // Oldest first, so the map's insertion order (used by terminal-retention eviction) is the
     // order the sessions were created in, whatever order the directory listed them.
     records.sort((a, b) => (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0));
-    const kept = records.slice(Math.max(0, records.length - MAX_RESTORE_SESSIONS));
-    if (kept.length < records.length || restoredBytes > MAX_RESTORE_BYTES) {
-      console.error(JSON.stringify({ event: "handshake_state_restore_bounded", sessions: records.length, kept: kept.length, bytes: restoredBytes }));
+    if (attempted < candidates.length) {
+      console.error(JSON.stringify({ event: "handshake_state_restore_bounded", sessions: candidates.length, attempted, kept: records.length, bytes: restoredBytes }));
     }
-    for (const record of kept) {
+    for (const record of records) {
       try {
-        restoreSession(record);
+        restoreSession(record, fromBackup.has(record.sessionId));
       } catch (error) {
         if (!(error instanceof DurableStateError)) throw error;
         console.error(JSON.stringify({ event: "handshake_state_session_unreadable", sessionId: record.sessionId }));
@@ -554,6 +619,9 @@ export function createStandaloneSessionStore(options: {
     },
 
     createSession(input: { sessionId: string; terms: any; termsDigest: string; initiatorReadiness: any }): void {
+      if (sessions.has(input.sessionId) || (sessionDir !== undefined && [".json", ".json.bak", ".messages.jsonl"].some(suffix => existsSync(join(sessionDir, input.sessionId + suffix))))) {
+        throw new DurableStateError("A session with this identifier already exists");
+      }
       const createdAtMs = housekeepingNow();
       const session = {
         sessionId: input.sessionId,
@@ -594,6 +662,7 @@ export function createStandaloneSessionStore(options: {
         // Durability (B2).
         invitation: undefined as undefined | { digest: string; expiresAtMs: number },
         pendingClosure: undefined,
+        pendingClosureWriteAttempted: false,
         attemptInFlight: undefined,
         endedAtMs: undefined as undefined | number,
         bodiesPurged: false,
@@ -870,6 +939,10 @@ export function createStandaloneSessionStore(options: {
       if (!ROLES.includes(role)) throw new StandaloneAdmissionError("UNKNOWN_PARTY");
       if (session.stage === "expired") throw new StandaloneAdmissionError("EXPIRED");
       if (session.stage === "revoked") throw new StandaloneAdmissionError("REVOKED");
+      // A pending closure ends admission at once, before its anchor lands: revocation is
+      // immediate, and a party that asked to close cannot keep sending while it is anchored.
+      const pending = pendingClosures.get(sessionId);
+      if (pending !== undefined) throw new StandaloneAdmissionError(pending.outcome === "revoked" ? "REVOKED" : "NOT_OPEN");
       if (session.stage !== "open") throw new StandaloneAdmissionError("NOT_OPEN");
       if (!session.terms.channelLimits.messageKinds.includes(kind)) throw new StandaloneAdmissionError("SCOPE_VIOLATION");
       if (typeof body !== "string" || body.length === 0) throw new StandaloneAdmissionError("MALFORMED");
@@ -1063,6 +1136,12 @@ export function createStandaloneSessionStore(options: {
       persist(session);
     },
 
+    /** An open channel that refuses every further send (CHANNEL_FULL): it ends only by expiry. */
+    channelFull(sessionId: string): boolean {
+      const session = sessions.get(sessionId);
+      return session !== undefined && isChannelFull(session);
+    },
+
     pendingClosure(sessionId: string): Readonly<Record<string, any>> | undefined {
       return pendingClosures.get(sessionId);
     },
@@ -1072,21 +1151,41 @@ export function createStandaloneSessionStore(options: {
     setPendingClosure(sessionId: string, record: Readonly<Record<string, any>>): void {
       const session = requireSession(sessionId);
       const existing = pendingClosures.get(sessionId);
-      // A pin is only replaced by the same outcome+role (an idempotent retry). A different
-      // outcome or role while a pin exists refuses rather than silently re-dating — and
-      // re-anchoring — a different record under the same closure reference.
-      if (existing !== undefined && (existing.outcome !== record.outcome || existing.byRole !== record.byRole)) {
+      // A pin is only replaced by the same outcome+role (an idempotent retry), or by a revoke
+      // over a close whose ledger write was never attempted (revocation wins over a close that
+      // cannot be on the ledger). Anything else while a pin exists refuses rather than silently
+      // re-dating — and re-anchoring — a different record under the same reference: a write that
+      // was attempted may commit late, even after its call failed.
+      const revokesClose = existing?.outcome === "closed" && record.outcome === "revoked" && session.pendingClosureWriteAttempted !== true;
+      if (existing !== undefined && !revokesClose && (existing.outcome !== record.outcome || existing.byRole !== record.byRole)) {
         throw new StandaloneAdmissionError("CLOSURE_PENDING");
       }
+      if (existing === undefined || revokesClose) session.pendingClosureWriteAttempted = false;
       pendingClosures.set(sessionId, record);
       session.pendingClosure = record;
       persist(session);
     },
 
+    // Recorded (durably) right before the pinned closure's ledger write is sent: from then on the
+    // record may be on the ledger, so it can only be finished, never replaced or dropped.
+    markClosureWriteAttempted(sessionId: string): void {
+      const session = requireSession(sessionId);
+      if (session.pendingClosureWriteAttempted === true) return;
+      session.pendingClosureWriteAttempted = true;
+      persist(session, "now");
+    },
+
+    closureWriteAttempted(sessionId: string): boolean {
+      return sessions.get(sessionId)?.pendingClosureWriteAttempted === true;
+    },
+
     clearPendingClosure(sessionId: string): void {
       pendingClosures.delete(sessionId);
       const session = sessions.get(sessionId);
-      if (session !== undefined) session.pendingClosure = undefined;
+      if (session !== undefined) {
+        session.pendingClosure = undefined;
+        session.pendingClosureWriteAttempted = false;
+      }
       persist(sessions.get(sessionId), "now");
     },
 

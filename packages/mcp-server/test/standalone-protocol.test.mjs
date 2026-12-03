@@ -80,6 +80,11 @@ test("closure validates outcome, byRole, and the no-external-action invariant", 
   assert.equal(closure.outcome, "revoked");
   assert.throws(() => normalizeStandaloneClosure({ schema: "clockchain.standalone-handshake-closure/v1", protocol: STANDALONE_HANDSHAKE_PROTOCOL, sessionId: "0e2c8a34-9c1b-4f8e-9d0a-5f6a7b8c9d01", outcome: "expired", byRole: "initiator", closedAtMs: "1750000000000", externalBusinessActionPerformed: false }), StandaloneHandshakeValidationError); // expired is never closed by a role
   assert.throws(() => normalizeStandaloneClosure({ schema: "clockchain.standalone-handshake-closure/v1", protocol: STANDALONE_HANDSHAKE_PROTOCOL, sessionId: "0e2c8a34-9c1b-4f8e-9d0a-5f6a7b8c9d01", outcome: "closed", byRole: "initiator", closedAtMs: "1750000000000", externalBusinessActionPerformed: true }), StandaloneHandshakeValidationError);
+  // Expiry ends the channel by the clock: its closure names no role.
+  assert.equal(normalizeStandaloneClosure({ schema: "clockchain.standalone-handshake-closure/v1", protocol: STANDALONE_HANDSHAKE_PROTOCOL, sessionId: "0e2c8a34-9c1b-4f8e-9d0a-5f6a7b8c9d01", outcome: "expired", byRole: null, closedAtMs: "1750000000000", externalBusinessActionPerformed: false }).outcome, "expired");
+  for (const outcome of ["closed", "revoked", "stalled"]) {
+    assert.throws(() => normalizeStandaloneClosure({ schema: "clockchain.standalone-handshake-closure/v1", protocol: STANDALONE_HANDSHAKE_PROTOCOL, sessionId: "0e2c8a34-9c1b-4f8e-9d0a-5f6a7b8c9d01", outcome, byRole: null, closedAtMs: "1750000000000", externalBusinessActionPerformed: false }), StandaloneHandshakeValidationError, outcome);
+  }
 });
 
 test("module constants are exact", () => {

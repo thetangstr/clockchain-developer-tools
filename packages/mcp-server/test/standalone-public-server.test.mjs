@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
 
 import {
   STANDALONE_TOOL_NAMES,
@@ -428,5 +428,154 @@ test("a client passing its raw sat_ token keeps getting the same csha_ handle in
     assert.notEqual(await call(`sat_${"w".repeat(40)}`), handle);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("an oversized /connect/mcp body is refused with 413 before anything runs, and a normal call still works", async () => {
+  const calls = [];
+  const handler = createStandaloneHttpHandler({ invoke: async (name) => { calls.push(name); return { action: "wait" }; }, callsPerMinute: 1_000 });
+  const server = createServer((req, res) => { void handler(req, res); });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const url = `http://127.0.0.1:${port}/connect/mcp`;
+  const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "handshake_next", arguments: { access: `sat_${"q".repeat(40)}`, waitMs: 0 } } };
+  try {
+    // Declared length over the cap: refused from the header alone.
+    const big = JSON.stringify({ ...call, params: { ...call.params, arguments: { ...call.params.arguments, pad: "x".repeat(5 * 1024 * 1024) } } });
+    const declared = await fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: ACCEPT }, body: big });
+    assert.equal(declared.status, 413);
+    const declaredBody = await declared.json();
+    assert.equal(declaredBody.jsonrpc, "2.0");
+    assert.equal(declaredBody.id, null);
+    assert.equal(declaredBody.error.code, -32600);
+    assert.match(declaredBody.error.message, /2 MiB/);
+
+    // No declared length (chunked): reading stops once the cap is passed.
+    const streamed = await new Promise((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port, path: "/connect/mcp", method: "POST", headers: { "content-type": "application/json", accept: ACCEPT, "transfer-encoding": "chunked" } }, (res) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) }));
+      });
+      req.on("error", (error) => { if (error.code !== "EPIPE" && error.code !== "ECONNRESET") reject(error); });
+      const chunk = "x".repeat(64 * 1024);
+      req.write(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"pad":"`);
+      for (let i = 0; i < 48; i += 1) req.write(chunk);
+      req.end(`"}}`);
+    });
+    assert.equal(streamed.status, 413);
+    assert.equal(streamed.body.error.code, -32600);
+    assert.deepEqual(calls, [], "invoke never ran for an oversized body");
+
+    // An ordinary call still goes through, and so does the largest legitimate request (about
+    // 960 KiB with worst-case JSON escaping), with room to spare.
+    const ok = await fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: ACCEPT }, body: JSON.stringify(call) });
+    assert.equal(ok.status, 200);
+    const text = await ok.text();
+    const data = text.split("\n").find((line) => line.startsWith("data:"));
+    assert.equal(JSON.parse(data ? data.slice(5) : text).result.structuredContent.action, "wait");
+    const large = JSON.stringify({ ...call, params: { ...call.params, arguments: { ...call.params.arguments, pad: "x".repeat(1536 * 1024) } } });
+    const largeResponse = await fetch(url, { method: "POST", headers: { "content-type": "application/json", accept: ACCEPT }, body: large });
+    assert.equal(largeResponse.status, 200);
+    await largeResponse.text();
+    assert.deepEqual(calls, ["handshake_next", "handshake_next"]);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+async function roleHandleServer(invoke, roleHandleLimit) {
+  const handler = createStandaloneHttpHandler({ invoke, invitesPerHour: 100, callsPerMinute: 1_000, roleHandleLimit });
+  const server = createServer((req, res) => { void handler(req, res); });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const call = async (name, args) => {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/connect/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: ACCEPT },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    });
+    const text = await response.text();
+    const data = text.split("\n").find((line) => line.startsWith("data:"));
+    const result = JSON.parse(data ? data.slice(5) : text).result;
+    return result.structuredContent ?? JSON.parse(result.content[0].text);
+  };
+  return { call, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+const HANDLE_INVITE_ARGS = {
+  reference: "r",
+  purpose: "p",
+  channelLimits: { durationSeconds: "600", messageKinds: ["note"], maxMessageBytes: "4096" },
+  identityPolicy: { erc8004: "not_required", chainId: null, registryAddress: null },
+  readiness: {
+    sessionKeyAddress: `0x${"1".repeat(40)}`,
+    identity: null,
+    authorityStatement: { accountableParty: "party", statement: "statement" },
+    authoritySignatureHex: `0x${"2".repeat(130)}`,
+    capabilityManifest: { dataHandlingClass: "public", purpose: "test" },
+  },
+};
+
+test("a full role-handle map refuses committing tools retryably before they commit", async () => {
+  const commits = [];
+  let n = 0;
+  const server = await roleHandleServer(async (name) => {
+    commits.push(name);
+    n += 1;
+    return { sessionId: `s${n}`, initiatorAccess: `sat_${String(n).repeat(40)}`, responderAccess: `sat_${String(n).repeat(40)}r` };
+  }, 1);
+  try {
+    const first = await server.call("handshake_invite", HANDLE_INVITE_ARGS);
+    assert.match(first.roleAccess, /^csha_/);
+    const retryable = { error: "HANDSHAKE_TEMPORARILY_UNAVAILABLE", retryable: true, retryAfterMs: 5000 };
+    for (const [name, args] of [
+      ["handshake_invite", HANDLE_INVITE_ARGS],
+      ["handshake_accept_invitation", { invitation: `chs2.${"i".repeat(100)}`, readiness: HANDLE_INVITE_ARGS.readiness }],
+      ["handshake_accept_from_mailbox", { access: `slt_${"m".repeat(40)}`, invitationId: "mbi_xxxxxxxx", readiness: HANDLE_INVITE_ARGS.readiness }],
+    ]) {
+      const refused = await server.call(name, args);
+      assert.deepEqual({ error: refused.error, retryable: refused.retryable, retryAfterMs: refused.retryAfterMs }, retryable, name);
+    }
+    assert.deepEqual(commits, ["handshake_invite"], "nothing committed while the map was full");
+    // The first role still works through its handle.
+    const status = await server.call("handshake_status", { access: first.roleAccess });
+    assert.equal(status.roleAccess, first.roleAccess);
+  } finally {
+    await server.close();
+  }
+});
+
+test("a committing tool that races past the room check still returns a working roleAccess", async () => {
+  const seen = [];
+  let arrived = 0;
+  let release;
+  const barrier = new Promise((resolve) => { release = resolve; });
+  const server = await roleHandleServer(async (name, args) => {
+    if (name !== "handshake_invite") {
+      seen.push(args.access);
+      return { ok: true };
+    }
+    arrived += 1;
+    const access = `sat_${String(arrived).repeat(40)}`;
+    if (arrived === 2) release();
+    await barrier;
+    return { sessionId: `s${arrived}`, initiatorAccess: access };
+  }, 1);
+  try {
+    // Both pass the room check before either commits; only one handle fits.
+    const results = await Promise.all([server.call("handshake_invite", HANDLE_INVITE_ARGS), server.call("handshake_invite", HANDLE_INVITE_ARGS)]);
+    for (const result of results) {
+      assert.equal(result.error, undefined, JSON.stringify(result));
+      assert.match(result.roleAccess, /^(?:csha_|sat_)/);
+    }
+    assert.equal(results.filter((result) => result.roleAccess.startsWith("csha_")).length, 1);
+    // Whatever came back works as access for the role it was issued to.
+    for (const result of results) {
+      const status = await server.call("handshake_status", { access: result.roleAccess });
+      assert.equal(status.error, undefined);
+    }
+    assert.deepEqual(new Set(seen), new Set([`sat_${"1".repeat(40)}`, `sat_${"2".repeat(40)}`]));
+  } finally {
+    await server.close();
   }
 });
