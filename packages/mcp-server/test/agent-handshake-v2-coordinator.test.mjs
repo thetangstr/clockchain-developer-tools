@@ -10,6 +10,8 @@ import { generateRelayKeyPair } from "../dist/handshake/protocol.js";
 import * as v2CoordinatorModule from "../dist/agent-handshake/v2/coordinator.js";
 import { v2CanonicalRecord } from "../dist/agent-handshake/v2/protocol.js";
 import { commitmentCheckpointDigest } from "../dist/agent-handshake/v2/commitment-checkpoint.js";
+import { HandshakeRelayError } from "../dist/handshake/relay.js";
+import { isV2RetryableToolError } from "../dist/agent-handshake/v2/public-tools.js";
 
 const { createV2Coordinator } = v2CoordinatorModule;
 
@@ -295,6 +297,81 @@ test("a second invite late in the first mint's claim window is hinted at the cla
     () => harness.coordinator.invite(terms),
     (error) => error?.name === "V2TransientCoordinatorError" && error.retryAfterMs === 102_500,
   );
+});
+
+test("an invite into a session busy past its invitation window is hinted at the session's own horizon, not 5 s", async (t) => {
+  // A session whose invitation window has passed but which still holds an
+  // invitation stays busy until that invitation's claim window ends (or, once
+  // claimed, longer). The bare window hint floors at 5 s there, and a caller
+  // retrying on it concludes an outage before a host session frees up.
+  let tick = nowMs;
+  const harness = await createDurableAcceptHarness(t, { now: () => tick });
+  const first = await harness.coordinator.invite(terms);
+  await harness.coordinator.acceptInvitation(first.responderInvitation);
+  // Claim window ends at nowMs + 180_000; the invitation window at nowMs + 120_000.
+  tick = nowMs + 150_000;
+  await assert.rejects(
+    () => harness.coordinator.invite(terms),
+    (error) => error?.name === "V2TransientCoordinatorError" && error.retryAfterMs === 32_500,
+  );
+  // Past the claim window too, the claimed session keeps its 15 s floor.
+  tick = nowMs + 300_000;
+  await assert.rejects(
+    () => harness.coordinator.invite(terms),
+    (error) => error?.name === "V2TransientCoordinatorError" && error.retryAfterMs === 15_000,
+  );
+});
+
+test("a late unclaimed mint keeps its session busy past the invitation window until its claim window ends", async (t) => {
+  let tick = nowMs + 89_000;
+  const harness = await createDurableAcceptHarness(t, { now: () => tick });
+  await harness.coordinator.invite(terms);
+  // Minted with 31 s of invitation window left: claim window ends at nowMs + 269_000.
+  tick = nowMs + 200_000;
+  await assert.rejects(
+    () => harness.coordinator.invite(terms),
+    (error) => error?.name === "V2TransientCoordinatorError" && error.retryAfterMs === 71_500,
+  );
+});
+
+test("a relay read failure while checking a session's log on invite is retryable with a hint, never terminal", async () => {
+  for (const [atMs, expectedRetryMs] of [
+    // Mid-window: the relay blip gets a short retry hint.
+    [nowMs + 1, 5_000],
+    // Near the window end: the session cannot take an invite anyway, so the hint is the next window.
+    [nowMs + 120000 - 5_000, 7_500],
+  ]) {
+    __resetHandshakeStateStore();
+    const key = { kid: "role-2026-08", secret: randomBytes(32) };
+    const stateStore = createHandshakeStateStore({});
+    let creates = 0;
+    const service = createV2InvitationService({ activeKey: key, verificationKeys: [key], store: createV2InvitationStore(), nowMs: () => atMs });
+    const coordinator = createV2Coordinator({
+      accessKeys: [key],
+      activeAccessKey: key,
+      invitationService: { ...service, create: async (input) => { creates += 1; return service.create(input); } },
+      relay: {
+        fetchDiscovery: async () => discovery,
+        getMessages: async () => { throw new HandshakeRelayError("Handshake relay request failed.", "RELAY_UNAVAILABLE"); },
+        postMessage: async () => ({ ok: true, seq: "1" }),
+      },
+      stateStore,
+      now: () => atMs,
+      recoverEip191Address: async () => "0x7564105e977516c53be337314c7e53838967bdac",
+      registrationFundingReady: async () => true,
+      resolveRegistration: async () => null,
+      advanceTransitions: async () => [],
+      nextWaitDefaultMs: 0,
+      verifiedHelperPrefix,
+    });
+    await assert.rejects(
+      () => coordinator.invite(terms),
+      (error) => error?.name === "V2TransientCoordinatorError" && isV2RetryableToolError(error) &&
+        error.retryAfterMs === expectedRetryMs,
+    );
+    assert.equal(creates, 0);
+    assert.equal((await stateStore.list()).length, 0);
+  }
 });
 
 test("every issued helperStep command is fetchable verbatim by its commandSha256 until expiry", async (t) => {
@@ -1212,6 +1289,7 @@ async function createBoundedWaitHarness(overrides = {}) {
       return response;
     },
     postMessage: async (input) => {
+      if (harness.onPostMessage) await harness.onPostMessage(input);
       messages.push({ seq: String(messages.length + 1), body: input.body, kind: input.kind, role: input.role, senderKey: input.senderKey, sessionId: input.sessionId });
       return { ok: true, seq: String(messages.length) };
     },
@@ -1238,9 +1316,12 @@ async function createBoundedWaitHarness(overrides = {}) {
     verifiedHelperPrefix,
   });
   const invited = await coordinator.invite(terms);
-  const accepted = await coordinator.acceptInvitation(invited.responderInvitation);
+  // `unclaimed`: the Responder never accepts, so the relay carries the
+  // Initiator's invitation_created and no invitation_claimed.
+  const accepted = overrides.unclaimed ? null : await coordinator.acceptInvitation(invited.responderInvitation);
   Object.assign(harness, {
-    accesses: { initiator: invited.initiatorAccess, responder: accepted.responderAccess },
+    accesses: { initiator: invited.initiatorAccess, responder: accepted?.responderAccess },
+    invited,
     addresses,
     coordinator,
     fund: (role) => messages.push({ seq: String(messages.length + 1), kind: "agent_v2_funding_record", role: "host", body: { role, address: addresses[role] }, sessionId }),
@@ -1611,6 +1692,80 @@ test("an expired role access stays role_access_invalid when funding landed befor
     () => harness.coordinator.next({ access: `${harness.accesses.initiator}x` }),
     (error) => error.name === "V2RoleAccessError",
   );
+});
+
+test("agent_handshake_next reports invitation_expired once a never-claimed invitation's claim window lapsed", async () => {
+  const harness = await createBoundedWaitHarness({ unclaimed: true });
+  await harness.join("initiator");
+  const claimExpiresAtMs = Number(harness.invited.invitationExpiresAtMs);
+  // Inside the claim window (and its post-landing allowance) it still waits on funding.
+  harness.setClock(claimExpiresAtMs + 5_000);
+  assert.equal((await harness.coordinator.next({ access: harness.accesses.initiator, waitMs: 0 })).stage, "awaiting_funding");
+  // Past it, with no invitation_claimed on the relay, the session is over.
+  harness.setClock(claimExpiresAtMs + 5_001);
+  await assert.rejects(
+    () => harness.coordinator.next({ access: harness.accesses.initiator, waitMs: 0 }),
+    (error) => error.name === "V2SessionInvitationExpiredError" &&
+      error.reasonCode === "AGENT_HANDSHAKE_V2_INVITATION_EXPIRED",
+  );
+});
+
+test("agent_handshake_next keeps waiting on funding after the claim window when the invitation was claimed", async () => {
+  const harness = await createBoundedWaitHarness();
+  await harness.join("initiator");
+  await harness.join("responder");
+  const claimExpiresAtMs = Number(readV2RoleAccessPayload(harness.invited.responderInvitation).expMs);
+  harness.setClock(claimExpiresAtMs + 60_000);
+  for (const role of ["initiator", "responder"]) {
+    const outcome = await harness.coordinator.next({ access: harness.accesses[role], waitMs: 0 });
+    assert.equal(outcome.stage, "awaiting_funding");
+    assert.equal(outcome.waitingOn, "clockchain_host");
+  }
+});
+
+test("an expired role access reports invitation_expired when the invitation was never claimed", async () => {
+  const harness = await createBoundedWaitHarness({ unclaimed: true });
+  await harness.join("initiator");
+  harness.setClock(Number(discovery.sessionDeadlineMs));
+  await assert.rejects(
+    () => harness.coordinator.next({ access: harness.accesses.initiator }),
+    (error) => error.name === "V2SessionInvitationExpiredError" &&
+      error.reasonCode === "AGENT_HANDSHAKE_V2_INVITATION_EXPIRED",
+  );
+  // A forged or malformed token still reports role_access_invalid.
+  await assert.rejects(
+    () => harness.coordinator.next({ access: `${harness.accesses.initiator}x` }),
+    (error) => error.name === "V2RoleAccessError",
+  );
+});
+
+test("a claim the store holds but the relay has not yet shown is never reported as invitation_expired", async () => {
+  // accept() writes the claim, then the Responder's enrollment, then
+  // agent_v2_invitation_claimed. Here the claimed post fails (the Responder
+  // would retry with its key), so the relay shows no claim; the invitation
+  // store's claim record is authoritative.
+  const harness = await createBoundedWaitHarness({ unclaimed: true });
+  await harness.join("initiator");
+  harness.onPostMessage = (input) => {
+    if (input.kind === "agent_v2_invitation_claimed") throw new Error("relay post failed");
+  };
+  await assert.rejects(() => harness.coordinator.acceptInvitation(harness.invited.responderInvitation), /relay post failed/);
+  assert.equal(harness.messages.some((m) => m.kind === "agent_v2_invitation_claimed"), false);
+  harness.setClock(Number(harness.invited.invitationExpiresAtMs) + 60_000);
+  assert.equal((await harness.coordinator.next({ access: harness.accesses.initiator, waitMs: 0 })).stage, "awaiting_funding");
+  harness.setClock(Number(discovery.sessionDeadlineMs));
+  await assert.rejects(
+    () => harness.coordinator.next({ access: harness.accesses.initiator }),
+    (error) => error.name === "V2FundingTimeoutError",
+  );
+});
+
+test("a Responder sender enrollment on the relay counts as claimed before invitation_claimed lands", async () => {
+  const harness = await createBoundedWaitHarness({ unclaimed: true });
+  await harness.join("initiator");
+  harness.messages.push({ seq: String(harness.messages.length + 1), kind: "agent_v2_sender_enrollment", role: "responder", body: {}, sessionId });
+  harness.setClock(Number(harness.invited.invitationExpiresAtMs) + 60_000);
+  assert.equal((await harness.coordinator.next({ access: harness.accesses.initiator, waitMs: 0 })).stage, "awaiting_funding");
 });
 
 test("agent_handshake_next returns the registration local action and terminal errors without waiting", async () => {

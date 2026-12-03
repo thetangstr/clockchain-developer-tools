@@ -50,6 +50,9 @@ type InvitationService = Readonly<{
   create(input: { sessionId: string; statementDigest: string; nbfMs: string | number; expMs: string | number; invitationExpMs?: string | number; metadata?: V2InvitationMetadata; commitGuard?: () => boolean }): Promise<{ initiatorAccess: string; responderInvitation: string }>;
   accept(input: { invitation: string; acceptanceIdempotencyKey?: string }): Promise<{ claimedAtMs: string | null; responderAccess: string; metadata: V2InvitationMetadata | null; claim: V2InvitationClaim | null }>;
   advanceClaim(input: { claim: V2InvitationClaim; phase: ClaimPhase; completedAtMs?: string }): Promise<{ claim: V2InvitationClaim | null }>;
+  // Whether the store holds a claim for the invitation with this jti.
+  // Optional: without it, only the relay log shows a claim.
+  claimed?(input: { jti: string }): Promise<boolean>;
 }>;
 export type RelaySessionListing = Readonly<{ sessionId: string; startedAtMs: number; stage: string | null }>;
 export type Relay = Readonly<{
@@ -85,6 +88,8 @@ type CoordinatorData = JsonObject & {
   // H-REQ-01: this role's signed sender enrollment, kept so a retry re-posts
   // identical bytes.
   senderEnrollment?: JsonObject;
+  // Initiator only: the jti of the Responder invitation this role minted.
+  invitationJti?: string;
   stage?: string;
 };
 
@@ -114,6 +119,10 @@ const INVITATION_CLAIM_RUNWAY_MS = 180_000;
 // coordinator but orphans the session (claims post, nobody funds, the session
 // stalls at awaiting_funding until deadline).
 const INVITATION_CLAIM_LANDING_MARGIN_MS = 5_000;
+// A claim accepted at the edge of its window posts agent_v2_invitation_claimed
+// a moment later; allow that long before treating an unclaimed invitation as
+// lapsed.
+const INVITATION_CLAIM_POST_ALLOWANCE_MS = 5_000;
 // Multi-session hosting: N host containers each open their own ~120 s session on
 // the shared relay, staggered. invite() considers the newest few sessions the
 // relay lists (not only "current") and mints into a FREE one: valid discovery,
@@ -648,6 +657,25 @@ export function verifiedHostSessionFailure(
   return null;
 }
 
+// The Initiator's agent_v2_invitation_created carries the minted claim
+// expiry. Past it (plus the post allowance) with no sign of a claim on the
+// relay, the Responder never claimed and the session cannot proceed — even if
+// the host's own signed failure notice never arrives. accept() posts the
+// Responder's sender enrollment before agent_v2_invitation_claimed, so either
+// counts as a claim.
+function invitationLapsedUnclaimed(entries: readonly JsonObject[], nowMs: number): boolean {
+  if (entries.some((entry) => entry?.role === "responder" && (
+    entry?.kind === "agent_v2_invitation_claimed" || entry?.kind === AGENT_HANDSHAKE_V2_SENDER_ENROLLMENT_KIND
+  ))) return false;
+  const created = entries.find((entry) => entry?.kind === "agent_v2_invitation_created" && entry?.role === "initiator");
+  const claimExpMs = Number((created?.body as JsonObject | undefined)?.claimExpiresAtMs);
+  return Number.isSafeInteger(claimExpMs) && nowMs > claimExpMs + INVITATION_CLAIM_POST_ALLOWANCE_MS;
+}
+
+function invitationLapsed(): V2SessionInvitationExpiredError {
+  return new V2SessionInvitationExpiredError("AGENT_HANDSHAKE_V2_INVITATION_EXPIRED");
+}
+
 function hostSessionFailed(reasonCode: string): never {
   if (reasonCode === "AGENT_HANDSHAKE_V2_INVITATION_EXPIRED") throw new V2SessionInvitationExpiredError(reasonCode);
   throw new V2SessionFailedError(reasonCode);
@@ -710,9 +738,25 @@ export function createV2Coordinator(options: {
   // A role access can fail verification either because it is malformed/forged
   // or simply because its expiry — the session deadline — passed. When the
   // signature and bindings verify under a synthetic in-window clock and the
-  // stored record shows the role joined but never reached party_ready on an
-  // erc8004-required session with no host funding record on the relay, the
-  // honest terminal reason is a stalled host funder, not a bad token.
+  // relay shows the invitation was never claimed, the honest terminal reason
+  // is an expired invitation. Otherwise, when the stored record shows the
+  // role joined but never reached party_ready on an erc8004-required session
+  // with no host funding record on the relay, it is a stalled host funder,
+  // not a bad token.
+  // The relay posts land after accept() writes the claim, and a failed post
+  // is retried later, so before declaring the invitation lapsed ask the
+  // invitation store, whose claim record is authoritative. A failed store
+  // read never declares it lapsed.
+  async function invitationLapsedForRole(entries: readonly JsonObject[], current: CoordinatorData, nowMs: number): Promise<boolean> {
+    if (!invitationLapsedUnclaimed(entries, nowMs)) return false;
+    if (typeof current.invitationJti !== "string" || !options.invitationService.claimed) return true;
+    try {
+      return !await options.invitationService.claimed({ jti: current.invitationJti });
+    } catch {
+      return false;
+    }
+  }
+
   async function classifyAccessFailure(access: string, tool: string, original: Error, readNow: () => number = now): Promise<Error> {
     try {
       const untrusted = readV2RoleAccessPayload(access);
@@ -729,12 +773,13 @@ export function createV2Coordinator(options: {
       const record = await store.get(key(verified.principal, untrusted.sessionId, untrusted.role));
       if (!record) return original;
       const current = data(record);
+      const entries = (await options.relay.getMessages({ sessionId: untrusted.sessionId })).messages;
+      if (await invitationLapsedForRole(entries, current, readNow())) return invitationLapsed();
       const erc8004 = (current.terms as { identityPolicy?: { erc8004?: unknown } } | undefined)?.identityPolicy?.erc8004;
       if (
         typeof current.sessionKeyAddress !== "string" || current.party !== undefined ||
         (erc8004 !== "required_fresh" && erc8004 !== "required_existing_or_fresh")
       ) return original;
-      const entries = (await options.relay.getMessages({ sessionId: untrusted.sessionId })).messages;
       return funded(entries, untrusted.role, current.sessionKeyAddress) ? original : new V2FundingTimeoutError();
     } catch {
       return original;
@@ -889,7 +934,7 @@ export function createV2Coordinator(options: {
     }
   }
 
-  async function storeInitial(access: string, metadata: V2InvitationMetadata, role: V2Role, missingTermsEvent?: string): Promise<HandshakeKey> {
+  async function storeInitial(access: string, metadata: V2InvitationMetadata, role: V2Role, missingTermsEvent?: string, invitationJti?: string): Promise<HandshakeKey> {
     const certificate = metadata.hostSessionKeyCertificate as JsonObject;
     const verified = verifyV2RoleAccess(access, {
       keys: options.accessKeys, nowMs: now(), expectedSessionId: certificate.certificate?.sessionId,
@@ -938,7 +983,7 @@ export function createV2Coordinator(options: {
       }
       const relayKey = generateRelayKeyPair();
       return {
-        ...merge(current, keyValue, { discovery: found, terms: metadata.terms, relay: { senderKey: relayKey.senderKey }, stage: "invited" }),
+        ...merge(current, keyValue, { discovery: found, terms: metadata.terms, relay: { senderKey: relayKey.senderKey }, stage: "invited", ...(invitationJti ? { invitationJti } : {}) }),
         relayEd25519Pem: relayKey.privateKeyPem,
       };
     });
@@ -1072,6 +1117,7 @@ export function createV2Coordinator(options: {
     const entries = (await options.relay.getMessages({ sessionId: auth.keyValue.session })).messages;
     if (!current.party) {
       if (current.terms.identityPolicy.erc8004 !== "not_required" && !funded(entries, role, current.sessionKeyAddress)) {
+        if (await invitationLapsedForRole(entries, current, now())) throw invitationLapsed();
         return Object.freeze({
           needed: "funding_record",
           nextAction: "wait_for_clockchain_host_funding_then_call_agent_handshake_next_with_unchanged_role_access",
@@ -1250,16 +1296,24 @@ export function createV2Coordinator(options: {
   // null => free (as far as the relay log shows); a number => busy, retry hint in ms.
   async function sessionBusyRetryMs(found: JsonObject, inviteNow: number): Promise<number | null> {
     const { rotationRetryMs, windowRetryMs } = inviteRetryHints(found, inviteNow);
-    // Reject before minting any state unless the window retains enough runway for the Responder's claim
-    // to land; an already-expired or near-expiry session rolls over underneath the invite, so the
-    // caller must retry into a fresh session rather than hold an invitation nobody will observe.
-    if (inviteNow + INVITATION_MIN_RUNWAY_MS >= Number(found.invitationExpiresAtMs)) return windowRetryMs;
     // One invitation per session: the first invite anchors an
     // agent_v2_invitation_created message on the session's relay log, and a
     // second invite would fail closed inside post() on the sender-key check.
     // The condition self-heals at session rotation, so surface it as
-    // transient instead of a terminal coordination failure.
-    const sessionEntries = (await options.relay.getMessages({ sessionId: found.sessionId as string })).messages;
+    // transient instead of a terminal coordination failure. Checked before the
+    // window runway below: a session past its invitation window that still
+    // holds an invitation is busy until that invitation's horizon, not about
+    // to rotate, so the window hint (floored at 5 s) would understate the wait.
+    const nearExpiry = inviteNow + INVITATION_MIN_RUNWAY_MS >= Number(found.invitationExpiresAtMs);
+    let sessionEntries: readonly JsonObject[];
+    try {
+      sessionEntries = (await options.relay.getMessages({ sessionId: found.sessionId as string })).messages;
+    } catch {
+      // An unreadable log is never free: count the session busy, with the
+      // window hint when it is past its runway anyway and a short relay-retry
+      // hint otherwise, so invite stays retryable instead of terminal.
+      return nearExpiry ? windowRetryMs : 5_000;
+    }
     const takenInvitation = sessionEntries
       .find((entry) => entry?.kind === "agent_v2_invitation_created" && entry?.role === "initiator");
     if (takenInvitation) {
@@ -1271,6 +1325,10 @@ export function createV2Coordinator(options: {
         ? Math.min(Math.max(claimExpMs - inviteNow + 2_500, 15_000), 120_000)
         : rotationRetryMs;
     }
+    // Reject before minting any state unless the window retains enough runway for the Responder's claim
+    // to land; an already-expired or near-expiry session rolls over underneath the invite, so the
+    // caller must retry into a fresh session rather than hold an invitation nobody will observe.
+    if (nearExpiry) return windowRetryMs;
     // H-REQ-01: an initiator enrollment with no invitation message is a mint
     // that did not finish. The relay binds the initiator role to that mint's
     // key, so the session cannot take another invitation.
@@ -1401,7 +1459,7 @@ export function createV2Coordinator(options: {
       throw error;
     }
     const createdAtMs = now();
-    const keyValue = await storeInitial(created.initiatorAccess, metadata, "initiator");
+    const keyValue = await storeInitial(created.initiatorAccess, metadata, "initiator", undefined, readV2RoleAccessPayload(created.responderInvitation).jti);
     // H-REQ-01: the initiator's enrollment is its first relay message. It
     // records this mint, so invitation_created below carries exactly its
     // createdAtMs (eventAtMs) and claimExpiresAtMs.
