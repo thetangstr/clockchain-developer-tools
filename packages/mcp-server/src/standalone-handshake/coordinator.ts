@@ -128,7 +128,7 @@ function anchorSummary(anchor: Record<string, any>): Record<string, unknown> {
 
 const KIND_REFERENCES = { TERMS_READINESS: "terms-readiness", CONSENT: "consent", OPEN: "open" } as const;
 
-async function anchorStandalone(client: any, record: Readonly<Record<string, any>>, reference: string, canWrite: boolean): Promise<any> {
+async function anchorStandalone(client: any, record: Readonly<Record<string, any>>, reference: string, canWrite: boolean, beforeWrite?: () => void): Promise<any> {
   const digest = standaloneCanonicalRecord(record).digest;
   const found = await client.searchAsset(reference);
   const underReference = (Array.isArray(found) ? found : []).filter((entry: any) => entry.assetReferenceId === reference);
@@ -138,6 +138,7 @@ async function anchorStandalone(client: any, record: Readonly<Record<string, any
   if (matches.length > 1) throw new StandaloneCoordinatorError();
   let ledgerRecord = matches[0];
   if (!ledgerRecord && canWrite) {
+    beforeWrite?.();
     ledgerRecord = await client.log({ assetHash: digest, assetReferenceId: reference, additionalInfo: `standalone handshake v1 ${record.kind ?? record.schema}` });
   }
   if (!ledgerRecord) throw new StandaloneTransientCoordinatorError();
@@ -377,21 +378,13 @@ export function createStandaloneCoordinator(options: {
     return `standalone-handshake-v1:${sessionId}:closure`;
   }
 
-  // Whether a pinned closure's record is on the ledger already (e.g. an attempt that failed
-  // after its write landed). Reads only.
-  async function closureLanded(sessionId: string, record: Readonly<Record<string, any>>): Promise<boolean> {
-    const reference = closureReference(sessionId);
-    const digest = standaloneCanonicalRecord(record).digest;
-    const found = await client.searchAsset(reference);
-    return (Array.isArray(found) ? found : []).some((entry: any) => entry.assetReferenceId === reference && entry.assetHash === digest);
-  }
-
   // Anchors a pinned closure (reusing its record if it already landed) and only then ends the
-  // channel with it, clearing the pin last.
+  // channel with it, clearing the pin last. The pin is marked write-attempted right before the
+  // ledger write is sent, since a write whose call fails may still commit.
   async function commitClosure(sessionId: string, record: Readonly<Record<string, any>>): Promise<Record<string, unknown>> {
     const outcome = record.outcome;
     const role = record.byRole;
-    const anchor = await anchorStandalone(client, record, closureReference(sessionId), true);
+    const anchor = await anchorStandalone(client, record, closureReference(sessionId), true, () => store.markClosureWriteAttempted(sessionId));
     store.batch(() => {
       (outcome === "closed" ? store.closeChannel : store.revokeChannel).call(store, sessionId, role);
       store.addAnchors(sessionId, [{ kind: outcome === "closed" ? "closure" : "revocation", ...anchor }]);
@@ -849,14 +842,12 @@ export function createStandaloneCoordinator(options: {
         // outcome or role while pinned is refused by setPendingClosure (CLOSURE_PENDING) before
         // the ledger is touched, except a revoke over a close.
         const pinned = store.pendingClosure(session.sessionId);
-        // Revocation is immediate and wins over a close that has not reached the ledger. A close
-        // that did reach it (an attempt that failed after its write) stands: it completes, and
-        // there is nothing left to revoke.
+        // Revocation is immediate and wins over a close that cannot be on the ledger (its write
+        // was never attempted). A close whose write was attempted may have committed, even late
+        // after its call failed: it is finished with the same record, and the revoker gets the
+        // closure's terminal state (no message could be sent since it was pinned).
         const revokesClose = outcome === "revoked" && pinned?.outcome === "closed";
-        if (revokesClose && await closureLanded(session.sessionId, pinned)) {
-          await commitClosure(session.sessionId, pinned);
-          throw new StandaloneAdmissionError("NOT_OPEN");
-        }
+        if (revokesClose && store.closureWriteAttempted(session.sessionId)) return commitClosure(session.sessionId, pinned);
         const closureRecord = normalizeStandaloneClosure({
           schema: "clockchain.standalone-handshake-closure/v1",
           protocol: STANDALONE_HANDSHAKE_PROTOCOL,

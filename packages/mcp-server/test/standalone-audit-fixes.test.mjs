@@ -241,11 +241,17 @@ function closureOutage(h) {
 
 const send = (h, access, body = "still here") => refusal(h.instance.invoke("channel_send", { access, kind: "question", body }));
 
-test("a pending close stops admission at once, and the other party's revoke replaces it", async () => {
+test("a pending close stops admission at once, and the other party's revoke replaces it while its write was never attempted", async () => {
   const h = harness();
   const { a, b } = await openedSession(h);
   const sessionId = (await h.instance.invoke("handshake_status", { access: a })).sessionId;
-  const outage = closureOutage(h);
+  // The ledger fails before any :closure write is sent (the reference lookup).
+  const searchAsset = h.ledger.searchAsset;
+  const outage = { down: true };
+  h.ledger.searchAsset = async (reference) => {
+    if (outage.down && reference.endsWith(":closure")) throw new Error("ledger down");
+    return searchAsset(reference);
+  };
 
   await assert.rejects(h.instance.invoke("channel_close", { access: a }), /ledger down/);
   assert.equal(await send(h, a), "NOT_OPEN", "the closer cannot send once its close is pending");
@@ -295,8 +301,10 @@ test("a revoke over a failed close whose record did reach the ledger completes t
     return getLedgerEntry(ledgerId);
   };
   await assert.rejects(h.instance.invoke("channel_close", { access: a }), /read timed out/);
-  // The close is on the ledger: it stands, and the revoke has nothing left to end.
-  assert.equal(await refusal(h.instance.invoke("channel_revoke", { access: b })), "NOT_OPEN");
+  // The close is on the ledger: it stands, and the revoker gets its terminal state.
+  const result = await h.instance.invoke("channel_revoke", { access: b });
+  assert.equal(result.outcome, "closed");
+  assert.equal(result.byRole, "initiator");
   assert.equal((await h.instance.invoke("handshake_status", { access: a })).stage, "closed");
   assert.equal([...h.ledger.entries.values()].filter((entry) => entry.assetReferenceId === `standalone-handshake-v1:${sessionId}:closure`).length, 1);
 });
@@ -386,4 +394,71 @@ test("a pending close is retried past the reply deadline, never turned into a st
   const [closure] = underReference(h, `standalone-handshake-v1:${status.sessionId}:closure`);
   assert.equal(closure.assetHash, ended.terminal.anchors.find((anchor) => anchor.kind === "closure").digest);
   assert.equal(underReference(h, `standalone-handshake-v1:${status.sessionId}:closure-stalled`).length, 0);
+});
+
+// ---- a closure whose write was attempted is finished, never replaced ------------------------------
+
+test("a revoke over a close whose write committed late finishes the close: one outcome under :closure", async () => {
+  const h = harness();
+  const { a, b } = await openedSession(h);
+  const sessionId = (await h.instance.invoke("handshake_status", { access: a })).sessionId;
+  // The first :closure write commits on the ledger but only becomes visible later, and the
+  // call itself fails (a /log POST that timed out client-side).
+  const log = h.ledger.log;
+  const late = [];
+  let firstClosureWrite = true;
+  h.ledger.log = async (entry) => {
+    if (firstClosureWrite && entry.assetReferenceId.endsWith(":closure")) {
+      firstClosureWrite = false;
+      late.push(entry);
+      throw new Error("log timed out");
+    }
+    return log(entry);
+  };
+  await assert.rejects(h.instance.invoke("channel_close", { access: a }), /log timed out/);
+  const revoked = await h.instance.invoke("channel_revoke", { access: b });
+  assert.equal(revoked.outcome, "closed", "the revoker gets the closure's terminal state");
+  assert.equal(revoked.byRole, "initiator");
+  for (const entry of late) await log(entry); // the late write now commits
+  const digests = new Set(underReference(h, `standalone-handshake-v1:${sessionId}:closure`).map((entry) => entry.assetHash));
+  assert.deepEqual([...digests], [revoked.closureAnchor.digest], "every record under :closure is the same close");
+  assert.equal((await h.next(b)).action, "closed");
+});
+
+test("a revoke over a close whose write committed but whose call failed finishes that close", async () => {
+  const h = harness();
+  const { a, b } = await openedSession(h);
+  const sessionId = (await h.instance.invoke("handshake_status", { access: a })).sessionId;
+  const log = h.ledger.log;
+  let failOnce = true;
+  h.ledger.log = async (entry) => {
+    const record = await log(entry);
+    if (failOnce && entry.assetReferenceId.endsWith(":closure")) {
+      failOnce = false;
+      throw new Error("connection reset after commit");
+    }
+    return record;
+  };
+  await assert.rejects(h.instance.invoke("channel_close", { access: a }), /connection reset/);
+  const result = await h.instance.invoke("channel_revoke", { access: b });
+  assert.equal(result.outcome, "closed");
+  assert.equal(underReference(h, `standalone-handshake-v1:${sessionId}:closure`).length, 1);
+  assert.equal((await h.instance.invoke("handshake_status", { access: a })).stage, "closed");
+});
+
+test("a revoke replaces a pending close whose write was never attempted", async () => {
+  const h = harness();
+  const { a, b } = await openedSession(h);
+  const sessionId = (await h.instance.invoke("handshake_status", { access: a })).sessionId;
+  const searchAsset = h.ledger.searchAsset;
+  let down = true;
+  h.ledger.searchAsset = async (reference) => {
+    if (down && reference.endsWith(":closure")) throw new Error("search down");
+    return searchAsset(reference);
+  };
+  await assert.rejects(h.instance.invoke("channel_close", { access: a }), /search down/); // failed before any write
+  down = false;
+  const revoked = await h.instance.invoke("channel_revoke", { access: b });
+  assert.equal(revoked.outcome, "revoked");
+  assert.deepEqual(underReference(h, `standalone-handshake-v1:${sessionId}:closure`).map((entry) => entry.assetHash), [revoked.closureAnchor.digest]);
 });

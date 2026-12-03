@@ -209,6 +209,37 @@ test("a closure pinned before a restart is re-anchored byte-identically after it
   assert.equal((await call("handshake_next", { access: b, waitMs: 0 })).action, "closed");
 });
 
+test("a close whose ledger write was attempted before a restart is finished after it, never replaced by a revoke", async () => {
+  const w = world();
+  let failClosure = true;
+  const flaky = {
+    ...w.ledger,
+    async log(input) {
+      if (failClosure && input.assetReferenceId.endsWith(":closure")) {
+        const error = new Error("ledger unavailable");
+        error.name = "TimeoutError";
+        throw error;
+      }
+      return w.ledger.log(input);
+    },
+  };
+  let { call } = await w.boot({ client: flaky });
+  const invite = await call("handshake_invite", { ...validTerms(), readiness: await w.readiness(call, "initiator") });
+  const accept = await call("handshake_accept_invitation", { invitation: invite.invitation, readiness: await w.readiness(call, "responder") });
+  const [a, b] = [invite.roleAccess, accept.roleAccess];
+  await w.consent(call, "initiator", a);
+  await w.consent(call, "responder", b);
+  await call("channel_open", { access: a });
+  assert.equal((await call("channel_close", { access: a })).retryable, true);
+
+  failClosure = false;
+  ({ call } = await w.boot({ client: flaky }));
+  const result = await call("channel_revoke", { access: b });
+  assert.equal(result.outcome, "closed");
+  assert.equal(result.byRole, "initiator");
+  assert.equal(entries(w.ledger, ":closure").length, 1);
+});
+
 test("a reply deadline that passed while the server was down ends the session as stalled once, with one anchor", async () => {
   const w = world();
   let { call } = await w.boot();

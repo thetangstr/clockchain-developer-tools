@@ -599,6 +599,7 @@ export function createStandaloneSessionStore(options: {
         // Durability (B2).
         invitation: undefined as undefined | { digest: string; expiresAtMs: number },
         pendingClosure: undefined,
+        pendingClosureWriteAttempted: false,
         attemptInFlight: undefined,
         endedAtMs: undefined as undefined | number,
         bodiesPurged: false,
@@ -1082,22 +1083,40 @@ export function createStandaloneSessionStore(options: {
       const session = requireSession(sessionId);
       const existing = pendingClosures.get(sessionId);
       // A pin is only replaced by the same outcome+role (an idempotent retry), or by a revoke
-      // over a close (revocation wins over a close that has not reached the ledger; the
-      // coordinator checks that it has not). Anything else while a pin exists refuses rather
-      // than silently re-dating — and re-anchoring — a different record under the same reference.
-      const revokesClose = existing?.outcome === "closed" && record.outcome === "revoked";
+      // over a close whose ledger write was never attempted (revocation wins over a close that
+      // cannot be on the ledger). Anything else while a pin exists refuses rather than silently
+      // re-dating — and re-anchoring — a different record under the same reference: a write that
+      // was attempted may commit late, even after its call failed.
+      const revokesClose = existing?.outcome === "closed" && record.outcome === "revoked" && session.pendingClosureWriteAttempted !== true;
       if (existing !== undefined && !revokesClose && (existing.outcome !== record.outcome || existing.byRole !== record.byRole)) {
         throw new StandaloneAdmissionError("CLOSURE_PENDING");
       }
+      if (existing === undefined || revokesClose) session.pendingClosureWriteAttempted = false;
       pendingClosures.set(sessionId, record);
       session.pendingClosure = record;
       persist(session);
     },
 
+    // Recorded (durably) right before the pinned closure's ledger write is sent: from then on the
+    // record may be on the ledger, so it can only be finished, never replaced or dropped.
+    markClosureWriteAttempted(sessionId: string): void {
+      const session = requireSession(sessionId);
+      if (session.pendingClosureWriteAttempted === true) return;
+      session.pendingClosureWriteAttempted = true;
+      persist(session, "now");
+    },
+
+    closureWriteAttempted(sessionId: string): boolean {
+      return sessions.get(sessionId)?.pendingClosureWriteAttempted === true;
+    },
+
     clearPendingClosure(sessionId: string): void {
       pendingClosures.delete(sessionId);
       const session = sessions.get(sessionId);
-      if (session !== undefined) session.pendingClosure = undefined;
+      if (session !== undefined) {
+        session.pendingClosure = undefined;
+        session.pendingClosureWriteAttempted = false;
+      }
       persist(sessions.get(sessionId), "now");
     },
 
