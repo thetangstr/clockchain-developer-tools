@@ -492,3 +492,31 @@ test("a snapshot failure after the log append still commits the send: success, n
   assert.equal((await call("channel_send", { access: a, kind: "question", body: "three" })).seq, 3);
   assert.equal(readFileSync(log, "utf8").trim().split("\n").length, 3);
 });
+
+for (const outcome of ["closed", "revoked", "expired", "stalled"]) {
+  test(`late channel operations identify the ${outcome} session and return its recorded anchors`, async () => {
+    const w = world();
+    const { call } = await w.boot();
+    const terms = validTerms();
+    if (outcome === "expired") terms.channelLimits.durationSeconds = "60";
+    const invite = await call("handshake_invite", { ...terms, readiness: await w.readiness(call, "initiator") });
+    const accept = await call("handshake_accept_invitation", { invitation: invite.invitation, readiness: await w.readiness(call, "responder") });
+    await w.consent(call, "initiator", invite.roleAccess);
+    await w.consent(call, "responder", accept.roleAccess);
+    await call("channel_open", { access: invite.roleAccess });
+    if (outcome === "expired") w.clock.now += 61 * MIN;
+    else if (outcome === "stalled") w.clock.now += 30 * MIN;
+    else await call(outcome === "closed" ? "channel_close" : "channel_revoke", { access: invite.roleAccess });
+    const access = accept.roleAccess;
+    const ended = await call("handshake_next", { access, waitMs: 0 });
+    assert.equal(ended.action, outcome);
+    const recorded = w.ledger.entries.size;
+    for (const [tool, args] of [["channel_close", {}], ["channel_revoke", {}], ["channel_send", { kind: "question", body: "Late?" }], ["channel_open", {}], ["consent_sign", { signatureHex: "0x" + "11".repeat(65) }]]) {
+      const refusal = await call(tool, {access, ...args});
+      assert.equal(refusal.error, outcome === "closed" ? "ALREADY_CLOSED" : outcome.toUpperCase(), tool);
+      assert.equal(refusal.retryable, false);
+      assert.deepEqual(refusal.terminal, ended.terminal, tool);
+    }
+    assert.equal(w.ledger.entries.size, recorded);
+  });
+}

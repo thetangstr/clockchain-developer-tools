@@ -81,7 +81,7 @@ export class StandaloneTransientClockError extends Error {
 }
 
 export class StandaloneAdmissionError extends Error {
-  constructor(readonly reason: string) {
+  constructor(readonly reason: string, readonly terminal?: Record<string, unknown>) {
     super(`Standalone handshake admission refused: ${reason}`);
     this.name = "StandaloneAdmissionError";
   }

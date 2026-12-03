@@ -26,6 +26,7 @@ import {
   evaluateStandaloneNext,
   lastFailureCodes,
   promptKey,
+  terminalSummary,
 } from "./next.js";
 import {
   DIGEST,
@@ -658,7 +659,7 @@ export function createStandaloneCoordinator(options: {
     if (name === "handshake_retry_readiness") {
       const { session, role } = authedSession(args);
       if (role !== "responder") throw new StandaloneAdmissionError("NOT_RESPONDER");
-      refuseIfAbandoned(session.sessionId);
+      refuseIfEnded(session.sessionId);
       if (session.stage !== "readiness_retry") throw new StandaloneAdmissionError("NOT_IN_RETRY");
       const split = splitNotify(args.readiness);
       const notify = split.webhookUrl === undefined ? undefined : notifier.register({ sessionId: session.sessionId, role, webhookUrl: split.webhookUrl });
@@ -845,7 +846,7 @@ export function createStandaloneCoordinator(options: {
       const { session, role } = authedSession(args);
       const signatureHex = args.signatureHex;
       if (typeof signatureHex !== "string" || !SIGNATURE.test(signatureHex)) throw new StandaloneCoordinatorError();
-      refuseIfAbandoned(session.sessionId);
+      refuseIfEnded(session.sessionId);
       if (session.stage !== "ready" && session.stage !== "consent_pending") throw new StandaloneCoordinatorError();
       const readiness = role === "initiator" ? session.initiatorReadiness : session.responderReadiness;
       const checklist = session.checklist;
@@ -864,7 +865,7 @@ export function createStandaloneCoordinator(options: {
       // The open deadline may have passed while recovery was awaited. Settle it now, with no
       // await before the stage writes below, so the refusal is a clean ABANDONED rather than
       // an illegal-transition error from setStage.
-      refuseIfAbandoned(session.sessionId);
+      refuseIfEnded(session.sessionId);
       const stage = store.batch(() => {
         // A duplicate of this role's consent (e.g. a concurrent retry that resumed after the
         // pair completed) changes nothing: it gets the current stage and records no event.
@@ -885,7 +886,7 @@ export function createStandaloneCoordinator(options: {
       // The counterparty already opened it: a distinct reason code, so a looping agent
       // knows to carry on with handshake_next rather than treat this as a failure.
       if (session.stage === "open") throw new StandaloneAdmissionError("ALREADY_OPEN");
-      refuseIfAbandoned(session.sessionId);
+      refuseIfEnded(session.sessionId);
       if (session.stage !== "consented" || !store.bothConsented(session.sessionId)) throw new StandaloneCoordinatorError();
       const opening = openChannel(session);
       openings.set(session.sessionId, opening);
@@ -898,6 +899,7 @@ export function createStandaloneCoordinator(options: {
 
     if (name === "channel_send") {
       const { session, role } = authedSession(args);
+      refuseIfEnded(session.sessionId);
       const message = store.admitMessage(session.sessionId, role, String(args.kind ?? ""), typeof args.body === "string" ? args.body : "");
       const { body: _body, ...publicMessage } = message;
       return publicMessage;
@@ -917,13 +919,11 @@ export function createStandaloneCoordinator(options: {
         const settled = await settleDuePin(session.sessionId);
         if (settled !== undefined) return settled;
         // Pre-touch: an expired channel was ended by the clock, so refuse before any ledger write.
-        const settledStage = store.getSession(session.sessionId)?.stage;
-        if (settledStage === "expired") throw new StandaloneAdmissionError("EXPIRED");
-        if (settledStage === "stalled") throw new StandaloneAdmissionError("STALLED");
+        refuseIfEnded(session.sessionId);
         // Only an open channel can be closed or revoked: refuse before pinning or anchoring, or a
         // closure record lands on the ledger for a channel that never opened and its pin blocks
         // the counterparty's own close later.
-        if (settledStage !== "open") throw new StandaloneAdmissionError("NOT_OPEN");
+        if (session.stage !== "open") throw new StandaloneAdmissionError("NOT_OPEN");
         // Peek-then-clear-late: the closure record is pinned in the store before anchoring and
         // cleared only after the store mutation succeeds, so the pin survives anchor failures
         // AND store-mutation failures and a retry re-anchors the byte-identical record. The
@@ -1181,7 +1181,7 @@ export function createStandaloneCoordinator(options: {
     transitions[1].predecessor = standaloneCanonicalRecord(transitions[0]).digest;
     transitions[2].predecessor = standaloneCanonicalRecord(transitions[1]).digest;
     // Re-check the open deadline before anything is written to the ledger.
-    refuseIfAbandoned(session.sessionId);
+    refuseIfEnded(session.sessionId);
     const anchors: any[] = [];
     // Transition ownership is initiator/responder/initiator, but this standalone coordinator is the single
     // mediator (both parties' tokens live in one store, and consent_sign anchors nothing), so it writes all
@@ -1205,7 +1205,7 @@ export function createStandaloneCoordinator(options: {
     // a consented opening that never took effect, and the caller gets a clean ABANDONED
     // instead of an illegal-transition error from setStage. No await separates this check
     // from the stage write below, so the outcome is deterministic.
-    refuseIfAbandoned(session.sessionId);
+    refuseIfEnded(session.sessionId);
     const expiresAtMs = openedAtMs + Number(session.terms.channelLimits.durationSeconds) * 1000;
     store.batch(() => {
       store.setStage(session.sessionId, "open");
@@ -1313,12 +1313,14 @@ export function createStandaloneCoordinator(options: {
     };
   }
 
-  // Settles the session's clocks and refuses if a deadline ended it (abandoned, or stalled by
-  // an F3 turn deadline), so nothing is ever recorded on a terminal session.
-  function refuseIfAbandoned(sessionId: string): void {
-    const stage = store.getSession(sessionId)?.stage;
-    if (stage === "abandoned") throw new StandaloneAdmissionError("ABANDONED");
-    if (stage === "stalled") throw new StandaloneAdmissionError("STALLED");
+  // Late actions report the same outcome and the receipts recorded so far as handshake_next.
+  // A refusal performs no ledger write; handshake_next can settle an outstanding clock anchor.
+  function refuseIfEnded(sessionId: string): void {
+    const session = store.getSession(sessionId);
+    const stage = session?.stage;
+    if (stage === "closed" || stage === "revoked" || stage === "expired" || stage === "stalled" || stage === "abandoned") {
+      throw new StandaloneAdmissionError(stage === "closed" ? "ALREADY_CLOSED" : stage.toUpperCase(), terminalSummary(store, session, stage));
+    }
   }
 
   function requiredIdentity(session: any): boolean {

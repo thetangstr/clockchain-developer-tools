@@ -300,14 +300,9 @@ export function evaluateStandaloneNext(input: {
   }
 
   function terminal(action: StandaloneNextAction): JsonRecord {
-    const anchors = store.anchors(session.sessionId).map((anchor) => ({
-      kind: anchor.kind,
-      digest: anchor.digest,
-      blockHeight: anchor.blockHeight,
-      ledgerId: anchor.ledgerId,
-    }));
+    const summary = terminalSummary(store, session, action);
     const unread = action === "ready_failed" || action === "abandoned" || (action === "stalled" && session.stalled?.fromStage !== "open") ? [] : store.readMessages(session.sessionId, role, cursor);
-    const reason = terminalReason(action, session);
+    const { reason } = summary;
     const said = terminalStatement(action, session, role, reason, attempts);
     const result: JsonRecord = {
       action,
@@ -316,7 +311,7 @@ export function evaluateStandaloneNext(input: {
       guidance: `${said.guidance} The handshake is over: stop calling handshake_next and report terminal.outcome, terminal.reason and terminal.anchors to your user.`,
       nextStep: said.nextStep,
       tellYourUser: said.tellYourUser,
-      terminal: { outcome: action, reason, anchors },
+      terminal: summary,
     };
     if (action === "ready_failed") {
       result.terminal.checks = session.checklist?.checks ?? [];
@@ -339,6 +334,11 @@ function publicMessage(message: JsonRecord): JsonRecord {
 
 function nextCursor(messages: readonly JsonRecord[], cursor: number): number {
   return messages.reduce((highest, message) => Math.max(highest, message.seq), cursor);
+}
+
+export function terminalSummary(store: StandaloneNextStore, session: JsonRecord, action: StandaloneNextAction) {
+  const anchors = store.anchors(session.sessionId).map(({ kind, digest, blockHeight, ledgerId }) => ({ kind, digest, blockHeight, ledgerId }));
+  return { outcome: action, reason: terminalReason(action, session), anchors };
 }
 
 function terminalReason(action: StandaloneNextAction, session: JsonRecord): string {
