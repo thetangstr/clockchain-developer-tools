@@ -182,6 +182,8 @@ export function createStandaloneCoordinator(options: {
   maxHoldsPerClient?: number;
   /** Window from acceptance to channel_open before a session is abandoned. */
   preOpenTtlMs?: number;
+  /** Cap on stored channel messages per session; defaults to the store's MAX_MESSAGES_PER_SESSION. */
+  maxMessagesPerSession?: number;
   /** Endpoint written into invitations when the request context carries none. */
   publicEndpoint?: string;
   /** F1: silence on a pending turn after which the waiting party is told. */
@@ -197,7 +199,7 @@ export function createStandaloneCoordinator(options: {
   if (!options.client) throw new StandaloneCoordinatorError("A ledger client is required.");
   const client = options.client;
   const now = options.now ?? Date.now;
-  const store = createStandaloneSessionStore({ now, preOpenTtlMs: options.preOpenTtlMs, stateDir: options.stateDir, coalesceMs: options.coalesceMs });
+  const store = createStandaloneSessionStore({ now, preOpenTtlMs: options.preOpenTtlMs, stateDir: options.stateDir, coalesceMs: options.coalesceMs, maxMessagesPerSession: options.maxMessagesPerSession });
   const holds = createHoldRegistry({ maxHolds: options.maxHolds, maxHoldsPerClient: options.maxHoldsPerClient });
   const stallAfterMs = options.stallAfterMs ?? STALL_AFTER_MS;
   const resumeGapMs = options.resumeGapMs ?? RESUME_GAP_MS;

@@ -348,12 +348,16 @@ export function createStandaloneSessionStore(options: {
     persistAfterSettle.clear();
   }
 
+  function isChannelFull(session: any): boolean {
+    return session.stage === "open" && session.messages.length >= maxMessagesPerSession;
+  }
+
   function expireIfDueInner(session: any): void {
     let deadline = nextDeadline(session);
     if (deadline === undefined) return;
     // A full channel refuses every send (CHANNEL_FULL), so a missed turn is never the stall of
     // the party whose turn it is: only expiry ends it.
-    if (deadline.outcome === "stalled" && session.stage === "open" && session.messages.length >= maxMessagesPerSession) deadline = { atMs: session.expiresAtMs, outcome: "expired" };
+    if (deadline.outcome === "stalled" && isChannelFull(session)) deadline = { atMs: session.expiresAtMs, outcome: "expired" };
     // Ending a session is a protocol judgment: it is made on protocol (consensus) time only,
     // never on the wall-clock fallback. After a restart the consensus clock is briefly
     // unsynced; a drift between it and the wall clock must not end a restored session.
@@ -1080,6 +1084,12 @@ export function createStandaloneSessionStore(options: {
       session.closedBy = role;
       markEnded(session);
       persist(session);
+    },
+
+    /** An open channel that refuses every further send (CHANNEL_FULL): it ends only by expiry. */
+    channelFull(sessionId: string): boolean {
+      const session = sessions.get(sessionId);
+      return session !== undefined && isChannelFull(session);
     },
 
     pendingClosure(sessionId: string): Readonly<Record<string, any>> | undefined {

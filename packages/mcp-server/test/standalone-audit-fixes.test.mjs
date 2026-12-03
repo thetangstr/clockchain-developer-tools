@@ -645,3 +645,24 @@ test("a revoke over an attempted close gets the close's terminal state whether o
     assert.equal(result.byRole, "initiator");
   }
 });
+
+// ---- a full channel ends only by expiry, and next says so -------------------------------------------
+
+test("on a full channel the waiting party is not told the session ends as stalled", async () => {
+  const h = harness({ coordinator: { maxMessagesPerSession: 2, stallAfterMs: MIN } });
+  const { a, b } = await openedSession(h);
+  const status = await h.instance.invoke("handshake_status", { access: a });
+  const openedAtMs = Number(status.openedAtMs);
+  h.setNow(openedAtMs + MIN);
+  await h.instance.invoke("channel_send", { access: a, kind: "question", body: "one" });
+  await h.instance.invoke("channel_send", { access: b, kind: "question", body: "two" });
+  assert.equal(await send(h, a, "three"), "CHANNEL_FULL");
+  h.setNow(openedAtMs + 4 * MIN);
+  const read = await h.next(b); // the Responder reads "one"; it cannot answer it
+  const step = await h.next(b, { cursor: read.cursor });
+  assert.ok(step.counterpartyStalled, JSON.stringify(step));
+  assert.equal(step.counterpartyStalled.turnDeadlineAt, null);
+  const wait = step.counterpartyStalled.options.find((option) => option.option === "wait");
+  assert.doesNotMatch(wait.detail, /stalled/);
+  assert.match(wait.detail, new RegExp(new Date(Number(status.expiresAtMs)).toISOString()));
+});

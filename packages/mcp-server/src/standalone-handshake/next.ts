@@ -60,6 +60,8 @@ export interface StandaloneNextStore {
   readMessages(sessionId: string, role: string, afterSeq?: number): readonly any[];
   lastSeq(sessionId: string): number;
   anchors(sessionId: string): readonly any[];
+  /** An open channel that refuses every further send; it ends only by expiry. */
+  channelFull?(sessionId: string): boolean;
 }
 
 /** The key under which a repeat of this actionable prompt is held rather than re-sent. */
@@ -264,10 +266,15 @@ export function evaluateStandaloneNext(input: {
     const silentSince = Math.max(seenAt ?? turn.sinceMs, turn.sinceMs);
     const sinceMs = input.nowMs - silentSince;
     if (sinceMs < stallAfterMs) return undefined;
-    const deadline = nextDeadline(session);
+    // A full channel refuses every send, so nobody stalls on it: it ends only by expiry.
+    const full = store.channelFull?.(String(session.sessionId)) === true;
+    const deadline = full ? undefined : nextDeadline(session);
     const endsAt = deadline?.outcome === "stalled" ? new Date(deadline.atMs).toISOString() : undefined;
+    const waitDetail = full
+      ? `The channel is full: no more messages can be sent. It ends at ${new Date(session.expiresAtMs).toISOString()} unless either side closes it first.`
+      : endsAt ? `Keep waiting; if nothing happens the session ends as stalled at ${endsAt}.` : "Keep waiting.";
     const options: JsonRecord[] = [
-      { option: "wait", call: "handshake_next", detail: endsAt ? `Keep waiting; if nothing happens the session ends as stalled at ${endsAt}.` : "Keep waiting." },
+      { option: "wait", call: "handshake_next", detail: waitDetail },
       { option: "nudge", call: "handshake_nudge", detail: "Ask the server to nudge the counterparty (pushed if it registered a webhook; otherwise shown on its next call). Once per turn." },
     ];
     if (stage === "open") options.push({ option: "close", call: "channel_close", detail: "End the channel now." }, { option: "revoke", call: "channel_revoke", detail: "Withdraw consent and end the channel now." });
