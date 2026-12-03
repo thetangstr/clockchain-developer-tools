@@ -1281,7 +1281,16 @@ export function createV2Coordinator(options: {
     // window runway below: a session past its invitation window that still
     // holds an invitation is busy until that invitation's horizon, not about
     // to rotate, so the window hint (floored at 5 s) would understate the wait.
-    const sessionEntries = (await options.relay.getMessages({ sessionId: found.sessionId as string })).messages;
+    const nearExpiry = inviteNow + INVITATION_MIN_RUNWAY_MS >= Number(found.invitationExpiresAtMs);
+    let sessionEntries: readonly JsonObject[];
+    try {
+      sessionEntries = (await options.relay.getMessages({ sessionId: found.sessionId as string })).messages;
+    } catch {
+      // An unreadable log is never free: count the session busy, with the
+      // window hint when it is past its runway anyway and a short relay-retry
+      // hint otherwise, so invite stays retryable instead of terminal.
+      return nearExpiry ? windowRetryMs : 5_000;
+    }
     const takenInvitation = sessionEntries
       .find((entry) => entry?.kind === "agent_v2_invitation_created" && entry?.role === "initiator");
     if (takenInvitation) {
@@ -1296,7 +1305,7 @@ export function createV2Coordinator(options: {
     // Reject before minting any state unless the window retains enough runway for the Responder's claim
     // to land; an already-expired or near-expiry session rolls over underneath the invite, so the
     // caller must retry into a fresh session rather than hold an invitation nobody will observe.
-    if (inviteNow + INVITATION_MIN_RUNWAY_MS >= Number(found.invitationExpiresAtMs)) return windowRetryMs;
+    if (nearExpiry) return windowRetryMs;
     // H-REQ-01: an initiator enrollment with no invitation message is a mint
     // that did not finish. The relay binds the initiator role to that mint's
     // key, so the session cannot take another invitation.

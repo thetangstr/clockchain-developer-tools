@@ -10,6 +10,8 @@ import { generateRelayKeyPair } from "../dist/handshake/protocol.js";
 import * as v2CoordinatorModule from "../dist/agent-handshake/v2/coordinator.js";
 import { v2CanonicalRecord } from "../dist/agent-handshake/v2/protocol.js";
 import { commitmentCheckpointDigest } from "../dist/agent-handshake/v2/commitment-checkpoint.js";
+import { HandshakeRelayError } from "../dist/handshake/relay.js";
+import { isV2RetryableToolError } from "../dist/agent-handshake/v2/public-tools.js";
 
 const { createV2Coordinator } = v2CoordinatorModule;
 
@@ -330,6 +332,46 @@ test("a late unclaimed mint keeps its session busy past the invitation window un
     () => harness.coordinator.invite(terms),
     (error) => error?.name === "V2TransientCoordinatorError" && error.retryAfterMs === 71_500,
   );
+});
+
+test("a relay read failure while checking a session's log on invite is retryable with a hint, never terminal", async () => {
+  for (const [atMs, expectedRetryMs] of [
+    // Mid-window: the relay blip gets a short retry hint.
+    [nowMs + 1, 5_000],
+    // Near the window end: the session cannot take an invite anyway, so the hint is the next window.
+    [nowMs + 120000 - 5_000, 7_500],
+  ]) {
+    __resetHandshakeStateStore();
+    const key = { kid: "role-2026-08", secret: randomBytes(32) };
+    const stateStore = createHandshakeStateStore({});
+    let creates = 0;
+    const service = createV2InvitationService({ activeKey: key, verificationKeys: [key], store: createV2InvitationStore(), nowMs: () => atMs });
+    const coordinator = createV2Coordinator({
+      accessKeys: [key],
+      activeAccessKey: key,
+      invitationService: { ...service, create: async (input) => { creates += 1; return service.create(input); } },
+      relay: {
+        fetchDiscovery: async () => discovery,
+        getMessages: async () => { throw new HandshakeRelayError("Handshake relay request failed.", "RELAY_UNAVAILABLE"); },
+        postMessage: async () => ({ ok: true, seq: "1" }),
+      },
+      stateStore,
+      now: () => atMs,
+      recoverEip191Address: async () => "0x7564105e977516c53be337314c7e53838967bdac",
+      registrationFundingReady: async () => true,
+      resolveRegistration: async () => null,
+      advanceTransitions: async () => [],
+      nextWaitDefaultMs: 0,
+      verifiedHelperPrefix,
+    });
+    await assert.rejects(
+      () => coordinator.invite(terms),
+      (error) => error?.name === "V2TransientCoordinatorError" && isV2RetryableToolError(error) &&
+        error.retryAfterMs === expectedRetryMs,
+    );
+    assert.equal(creates, 0);
+    assert.equal((await stateStore.list()).length, 0);
+  }
 });
 
 test("every issued helperStep command is fetchable verbatim by its commandSha256 until expiry", async (t) => {
