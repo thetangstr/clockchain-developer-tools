@@ -629,6 +629,7 @@ test("public tools distinguish retryable infrastructure failures from terminal p
       { error: Object.assign(new Error("rpc unavailable"), { name: "RpcRequestError" }), retryable: true },
       { error: Object.assign(new Error("ledger is not durable yet"), { name: "V2TransientCoordinatorError" }), retryable: true },
       { error: Object.assign(new Error("secret invalid role state"), { name: "V2CoordinatorError" }), retryable: false },
+      { error: Object.assign(new Error("wrong chain"), { name: "EvmWrongChainError" }), retryable: false, reason: "rpc_wrong_chain" },
       { error: new Error("unexpected internal state"), retryable: false },
     ]) {
       const handler = createV2PublicHttpHandler({ pin, now: () => 1_000, invoke: async () => { throw candidate.error; } });
@@ -639,6 +640,7 @@ test("public tools distinguish retryable infrastructure failures from terminal p
         const result = await rpc(url, "tools/call", { name: "agent_handshake_status", arguments: { access: roleAccess({ jti: "77777777-8888-4999-8aaa-bbbbbbbbbbbb" }) } });
         const body = JSON.parse(result.body.result.content[0].text);
         assert.equal(body.retryable, candidate.retryable);
+        if (candidate.reason) assert.equal(body.reason, candidate.reason);
         assert.equal(result.body.result.isError === true, !candidate.retryable);
         if (candidate.retryable) {
           assert.equal(body.error, "HANDSHAKE_TEMPORARILY_UNAVAILABLE");
@@ -655,6 +657,7 @@ test("public tools distinguish retryable infrastructure failures from terminal p
     { event: "agent_handshake_tool_failure", tool: "agent_handshake_status", errorName: "RpcRequestError" },
     { event: "agent_handshake_tool_failure", tool: "agent_handshake_status", errorName: "V2TransientCoordinatorError" },
     { event: "agent_handshake_tool_failure", tool: "agent_handshake_status", errorName: "V2CoordinatorError" },
+    { event: "agent_handshake_tool_failure", tool: "agent_handshake_status", errorName: "EvmWrongChainError" },
     { event: "agent_handshake_tool_failure", tool: "agent_handshake_status", errorName: "Error" },
   ]);
   assert.equal(warnings.join("\n").includes("secret invalid role state"), false);
