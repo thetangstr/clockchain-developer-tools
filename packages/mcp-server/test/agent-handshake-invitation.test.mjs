@@ -127,7 +127,7 @@ test("invite tool delegates exact generic terms without exposing a capability in
       handshakeCoordinator: {},
     },
   );
-  assert.deepEqual(Object.keys(registrations.agent_handshake_invite.meta.inputSchema), ["terms"]);
+  assert.deepEqual(Object.keys(registrations.agent_handshake_invite.meta.inputSchema.shape), ["terms"]);
   const result = await registrations.agent_handshake_invite.handler({ terms });
   assert.deepEqual(received, terms);
   assert.match(result.content[0].text, new RegExp(SESSION_ID));
