@@ -1289,6 +1289,7 @@ async function createBoundedWaitHarness(overrides = {}) {
       return response;
     },
     postMessage: async (input) => {
+      if (harness.onPostMessage) await harness.onPostMessage(input);
       messages.push({ seq: String(messages.length + 1), body: input.body, kind: input.kind, role: input.role, senderKey: input.senderKey, sessionId: input.sessionId });
       return { ok: true, seq: String(messages.length) };
     },
@@ -1736,6 +1737,35 @@ test("an expired role access reports invitation_expired when the invitation was 
     () => harness.coordinator.next({ access: `${harness.accesses.initiator}x` }),
     (error) => error.name === "V2RoleAccessError",
   );
+});
+
+test("a claim the store holds but the relay has not yet shown is never reported as invitation_expired", async () => {
+  // accept() writes the claim, then the Responder's enrollment, then
+  // agent_v2_invitation_claimed. Here the claimed post fails (the Responder
+  // would retry with its key), so the relay shows no claim; the invitation
+  // store's claim record is authoritative.
+  const harness = await createBoundedWaitHarness({ unclaimed: true });
+  await harness.join("initiator");
+  harness.onPostMessage = (input) => {
+    if (input.kind === "agent_v2_invitation_claimed") throw new Error("relay post failed");
+  };
+  await assert.rejects(() => harness.coordinator.acceptInvitation(harness.invited.responderInvitation), /relay post failed/);
+  assert.equal(harness.messages.some((m) => m.kind === "agent_v2_invitation_claimed"), false);
+  harness.setClock(Number(harness.invited.invitationExpiresAtMs) + 60_000);
+  assert.equal((await harness.coordinator.next({ access: harness.accesses.initiator, waitMs: 0 })).stage, "awaiting_funding");
+  harness.setClock(Number(discovery.sessionDeadlineMs));
+  await assert.rejects(
+    () => harness.coordinator.next({ access: harness.accesses.initiator }),
+    (error) => error.name === "V2FundingTimeoutError",
+  );
+});
+
+test("a Responder sender enrollment on the relay counts as claimed before invitation_claimed lands", async () => {
+  const harness = await createBoundedWaitHarness({ unclaimed: true });
+  await harness.join("initiator");
+  harness.messages.push({ seq: String(harness.messages.length + 1), kind: "agent_v2_sender_enrollment", role: "responder", body: {}, sessionId });
+  harness.setClock(Number(harness.invited.invitationExpiresAtMs) + 60_000);
+  assert.equal((await harness.coordinator.next({ access: harness.accesses.initiator, waitMs: 0 })).stage, "awaiting_funding");
 });
 
 test("agent_handshake_next returns the registration local action and terminal errors without waiting", async () => {
