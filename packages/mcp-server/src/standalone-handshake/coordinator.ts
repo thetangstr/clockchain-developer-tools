@@ -881,10 +881,10 @@ export function createStandaloneCoordinator(options: {
       const { session, role } = authedSession(args);
       const outcome = name === "channel_close" ? "closed" : "revoked";
       return serialClosure(session.sessionId, async () => {
-        // A pin whose deadline has passed is settled first; a like-for-like retry of it that
-        // turns out to have landed gets its result.
+        // A pin whose deadline has passed is settled first, and whoever called gets the
+        // closure's terminal state (as a revoke over an attempted close does below).
         const settled = await settleDuePin(session.sessionId);
-        if (settled !== undefined && settled.outcome === outcome && settled.byRole === role) return settled;
+        if (settled !== undefined) return settled;
         // Pre-touch: an expired channel was ended by the clock, so refuse before any ledger write.
         const settledStage = store.getSession(session.sessionId)?.stage;
         if (settledStage === "expired") throw new StandaloneAdmissionError("EXPIRED");

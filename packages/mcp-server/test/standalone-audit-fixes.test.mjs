@@ -630,3 +630,18 @@ test("the read paths never wait long on the ledger, and back off after a failure
   assert.ok(Date.now() - started < 1_500, `answered in ${Date.now() - started} ms`);
   h.ledger.searchAsset = searchAsset;
 });
+
+test("a revoke over an attempted close gets the close's terminal state whether or not the close is due", async () => {
+  for (const due of [false, true]) {
+    const h = harness();
+    const { a, b } = await openedSession(h);
+    const openedAtMs = Number((await h.instance.invoke("handshake_status", { access: a })).openedAtMs);
+    const outage = closureOutage(h); // the write is sent and fails: attempted
+    await assert.rejects(h.instance.invoke("channel_close", { access: a }), /ledger down/);
+    if (due) h.setNow(openedAtMs + 15 * MIN); // past the first turn's deadline
+    outage.down = false;
+    const result = await h.instance.invoke("channel_revoke", { access: b });
+    assert.equal(result.outcome, "closed", `due=${due}`);
+    assert.equal(result.byRole, "initiator");
+  }
+});
