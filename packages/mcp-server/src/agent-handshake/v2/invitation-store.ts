@@ -478,6 +478,9 @@ export function createV2InvitationService(options: {
       }, input.commitGuard);
       return Object.freeze({ initiatorAccess, responderInvitation });
     },
+    async claimed(input: { jti: string }): Promise<boolean> {
+      return (await options.store.get(input.jti))?.claim != null;
+    },
     async accept(input: { invitation: string; sessionId?: string; statementDigest?: string; expMs?: string | number; acceptanceIdempotencyKey?: string }) {
       const untrusted = readV2RoleAccessPayload(input.invitation);
       const stored = await options.store.get(untrusted.jti);

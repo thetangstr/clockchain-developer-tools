@@ -808,6 +808,11 @@ test("deployment runbook fixes the release order, secret boundary, canaries, and
   assert.match(source, /\/health/);
   assert.match(source, /\/\.well-known\/agent-handshake\.json/);
   assert.match(source, /\/handshake\/mcp/);
+  // Both public handshake routes serve the current build. The legacy demo backend is retired.
+  assert.doesNotMatch(source, /stays reachable at `\/acm4/);
+  assert.doesNotMatch(source, /`\/handshake\/mcp` routes to the\s+frozen|ACM4-pinned demo/);
+  // The box fetches from the public mirror, so a merged commit is pushed there before deploying.
+  assert.match(source, /thetangstr\/clockchain-developer-tools[\s\S]*fast-forward push[\s\S]*before any SSM call/);
   assert.match(source, /AmazonSSMManagedInstanceCore/);
   assert.match(source, /exact new instance is SSM\s+`Online`/i);
   assert.match(source, /rollback/i);
@@ -2286,14 +2291,16 @@ case "$*" in
   *) echo "unexpected aws: $*" >&2; exit 65 ;;
 esac
 `);
-  await writeExecutable(path.join(bin, "git"), `#!/usr/bin/env bash\n${logLine}\n[[ "$1" == "log" ]] && echo "abc1234 subject"\nexit 0\n`);
+  await writeExecutable(path.join(bin, "git"), `#!/usr/bin/env bash\n${logLine}\n[[ "$1" == "log" ]] && echo "abc1234 subject"\n[[ "$1" == "ls-remote" ]] && { echo "ls-remote GIT_TERMINAL_PROMPT=\${GIT_TERMINAL_PROMPT:-unset}" >> "$CMD_LOG"; printf '%s\\trefs/heads/main\\n' "${testSha}"; }\nexit 0\n`);
   await writeExecutable(path.join(bin, "sleep"), `#!/usr/bin/env bash\nexit 0\n`);
   await writeExecutable(path.join(bin, "curl"), `#!/usr/bin/env bash\n${logLine}\necho 200\n`);
   try {
+    // The caller's own GIT_TERMINAL_PROMPT is dropped, so only the script can set it.
+    const { GIT_TERMINAL_PROMPT: _inherited, ...parentEnv } = process.env;
     const r = await run("bash", [deployBoxScript, testSha, "--yes"], {
       cwd: repoRoot,
       env: {
-        ...process.env,
+        ...parentEnv,
         PATH: `${bin}:${process.env.PATH}`,
         CMD_LOG: log,
         FAKE_STATUS: status,
@@ -2347,8 +2354,91 @@ test("deploy-box.sh proceeds to the canaries when the remote run succeeds", asyn
   const r = await runDeployBoxAgainstSsmResult({ status: "Success", responseCode: 0, stdout: "box: up\n" });
   // The stub curl answers 200 everywhere, so the /mcp 401 canary is what stops it: it did reach the canaries.
   assert.ok(r.calls.some((c) => c.startsWith("curl")), "canaries ran");
+  // The mirror check can never hang on a credential prompt.
+  assert.ok(r.calls.includes("ls-remote GIT_TERMINAL_PROMPT=0"), r.calls.join("\n"));
   assert.doesNotMatch(r.stderr, /REFUSED|deploy FAILED/);
   assert.match(r.stdout, /box: up/);
+});
+
+// The box's checkout fetches from the public mirror (its `origin`), not from
+// this repo's origin. Real git against local bare repos, so nothing here
+// touches the network; aws is a stub that logs and stops at send-command.
+async function createMirrorFixture() {
+  const temp = await mkdtemp(path.join(tmpdir(), "clockchain-deploy-box-mirror."));
+  const bin = path.join(temp, "bin");
+  const log = path.join(temp, "commands.log");
+  const canonical = path.join(temp, "canonical.git");
+  const mirror = path.join(temp, "mirror.git");
+  const work = path.join(temp, "work");
+  const git = (cwd, ...args) => {
+    const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main", ...args], { cwd, encoding: "utf8" });
+    assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  git(temp, "init", "-q", "--bare", canonical);
+  git(temp, "init", "-q", "--bare", mirror);
+  git(temp, "init", "-q", work);
+  git(work, "remote", "add", "origin", canonical);
+  const commit = (message) => {
+    git(work, "commit", "-q", "--allow-empty", "-m", message);
+    return git(work, "rev-parse", "HEAD");
+  };
+  const logLine = `printf '%s %s\\n' "$(basename "$0")" "$*" >> "$CMD_LOG"`;
+  await writeExecutable(path.join(bin, "aws"), `#!/usr/bin/env bash\n${logLine}\nexit 1\n`);
+  const deploy = async (sha, extraEnv = {}) => {
+    const r = await run("bash", [deployBoxScript, sha, "--yes"], {
+      cwd: work,
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CMD_LOG: log, CLOCKCHAIN_BOX_MIRROR_URL: mirror, ...extraEnv },
+    });
+    const calls = (await readFile(log, "utf8").catch(() => "")).split("\n").filter(Boolean);
+    await rm(log, { force: true });
+    return { ...r, calls };
+  };
+  return { temp, canonical, mirror, work, git, commit, deploy };
+}
+
+test("deploy-box.sh refuses a commit the box's mirror does not have, before any SSM call", async () => {
+  const fx = await createMirrorFixture();
+  try {
+    const onMirror = fx.commit("on both");
+    fx.git(fx.work, "push", "-q", "origin", "HEAD:refs/heads/main");
+    fx.git(fx.work, "push", "-q", fx.mirror, "HEAD:refs/heads/main");
+    const notOnMirror = fx.commit("merged, not yet mirrored");
+    fx.git(fx.work, "push", "-q", "origin", "HEAD:refs/heads/main");
+
+    const r = await fx.deploy(notOnMirror);
+    assert.equal(r.code, 1, r.stderr);
+    assert.match(r.stderr, new RegExp(`${notOnMirror} is not on the box's mirror`));
+    assert.ok(r.stderr.includes(fx.mirror), "names the mirror it checked");
+    assert.ok(r.stderr.includes(onMirror.slice(0, 12)), "names the mirror's main");
+    assert.match(r.stderr, /fast-forward push/);
+    assert.match(r.stderr, /nothing was sent to the box/i);
+    assert.equal(r.calls.filter((c) => c.startsWith("aws")).length, 0, "no SSM call");
+
+    const unreachable = await fx.deploy(notOnMirror, { CLOCKCHAIN_BOX_MIRROR_URL: path.join(fx.temp, "missing.git") });
+    assert.equal(unreachable.code, 1, unreachable.stderr);
+    assert.match(unreachable.stderr, /cannot read main of the box's mirror/);
+    assert.equal(unreachable.calls.filter((c) => c.startsWith("aws")).length, 0, "no SSM call");
+  } finally {
+    await rm(fx.temp, { recursive: true, force: true });
+  }
+});
+
+test("deploy-box.sh accepts the mirror's main and any ancestor of it", async () => {
+  const fx = await createMirrorFixture();
+  try {
+    const older = fx.commit("older");
+    const head = fx.commit("head");
+    fx.git(fx.work, "push", "-q", "origin", "HEAD:refs/heads/main");
+    fx.git(fx.work, "push", "-q", fx.mirror, "HEAD:refs/heads/main");
+    for (const sha of [head, older]) {
+      const r = await fx.deploy(sha);
+      assert.doesNotMatch(r.stderr, /mirror/, r.stderr);
+      assert.ok(r.calls.some((c) => c.startsWith("aws") && c.includes("send-command")), `reached SSM for ${sha}`);
+    }
+  } finally {
+    await rm(fx.temp, { recursive: true, force: true });
+  }
 });
 
 async function deployBoxParse(args) {

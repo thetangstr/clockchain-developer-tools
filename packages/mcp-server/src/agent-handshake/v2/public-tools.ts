@@ -79,6 +79,7 @@ const PUBLIC_ERROR_REASONS: Readonly<Record<string, string>> = Object.freeze({
   V2SigningWindowExpiredError: "signing_window_expired",
   V2RoleAccessError: "role_access_invalid",
   V2FundingTimeoutError: "funding_timeout",
+  EvmWrongChainError: "rpc_wrong_chain",
   V2SessionInvitationExpiredError: "invitation_expired",
   V2SessionFailedError: "session_failed",
   V2InvitationExpiredError: "invitation_expired",
@@ -120,7 +121,7 @@ const definitions = Object.freeze([
   {
     name: "agent_handshake_accept_invitation",
     title: "Accept stakeholder invitation",
-    description: "Accept a Responder invitation with an optional acceptanceIdempotencyKey for retry-safe acceptance and receive non-transferable Responder role access.",
+    description: "Accept a Responder invitation and receive non-transferable Responder role access. Through the clockchain-local-adapter, omit acceptanceIdempotencyKey: the adapter generates and keeps it. Calling directly, supply one from secure randomness for retry-safe acceptance if available, otherwise omit it (accepted as a single attempt; do not retry the accept).",
     schema: { invitation: z.string().min(80).max(4096), acceptanceIdempotencyKey: acceptanceIdempotencyKey.optional() },
   },
   { name: "agent_handshake_join", title: "Join handshake", description: "Bind this fresh local agent and its exact local policy to the assigned role.", schema: { access, helperVersion: z.literal(V2_HELPER_VERSION), sessionKeyAddress: z.string().regex(/^0x[0-9a-fA-F]{40}$/), policyDigest: z.string().regex(/^[0-9a-f]{64}$/) } },

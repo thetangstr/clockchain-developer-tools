@@ -232,7 +232,8 @@ test("anchoring fails hard when the reference already holds a different digest, 
   await ledger.log({ assetHash: "e".repeat(64), assetReferenceId: `standalone-handshake-v1:${session.invite.sessionId}:closure` });
   await assert.rejects(
     () => instance.invoke("channel_close", { access: session.invite.initiatorAccess }),
-    (error) => error instanceof Error && error.name === "StandaloneCoordinatorError",
+    // A deterministic failure of a closure is refused as such (non-retryable).
+    (error) => error instanceof Error && error.reason === "CLOSURE_UNRECORDABLE",
   );
   assert.equal(logs, 3); // the guard fired before any append
   const status = await instance.invoke("handshake_status", { access: session.invite.initiatorAccess });
@@ -299,7 +300,7 @@ test("an expired channel refuses closure with EXPIRED before any ledger write", 
   assert.equal(status.stage, "expired");
 });
 
-test("a different outcome while a closure pin exists refuses with CLOSURE_PENDING and the ledger is untouched", async () => {
+test("the other party's close while a close is pinned refuses with CLOSURE_PENDING and the ledger is untouched", async () => {
   const ledger = flakyLedger();
   ledger.failClosureLogs();
   const instance = coordinator(ledger);
@@ -311,9 +312,10 @@ test("a different outcome while a closure pin exists refuses with CLOSURE_PENDIN
     (error) => error instanceof Error && error.name === "TransientLedgerError",
   );
   assert.equal((await ledger.searchAsset(reference)).length, 0);
-  // The responder's revoke is a different outcome than the pinned close: refused before anchoring.
+  // The responder's close is a different role than the pinned close: refused before anchoring.
+  // (A revoke is not refused: revocation wins over a pending close; see standalone-audit-fixes.)
   let error = null;
-  try { await instance.invoke("channel_revoke", { access: session.accept.responderAccess }); } catch (e) { error = e; }
+  try { await instance.invoke("channel_close", { access: session.accept.responderAccess }); } catch (e) { error = e; }
   assert.equal(error instanceof StandaloneAdmissionError && error.reason, "CLOSURE_PENDING");
   assert.equal((await ledger.searchAsset(reference)).length, 0);
   // The like-for-like retry still lands the identical pinned record once the ledger heals.
@@ -490,5 +492,24 @@ test("an unparseable open-anchor block time fails transiently and the retry succ
   blockTime = FAKE_BLOCK_TIME;
   const receipt = await instance.invoke("channel_open", { access: session.invite.initiatorAccess });
   assert.equal(receipt.openedAtMs, String(Date.parse(FAKE_BLOCK_TIME)));
+  assert.equal(receipt.anchors.length, 3);
+});
+
+test("a duplicate consent_sign that resumes after consent completed returns the current stage and records nothing new", async () => {
+  const instance = coordinator();
+  const session = await openSession(instance);
+  const consent1 = await instance.invoke("consent_sign", { access: session.invite.initiatorAccess, signatureHex: SIG_INITIATOR });
+  assert.equal(consent1.stage, "consent_pending");
+  // Both responder calls pass the stage check before either commits (signature recovery is awaited).
+  const results = await Promise.all([
+    instance.invoke("consent_sign", { access: session.accept.responderAccess, signatureHex: SIG_RESPONDER }),
+    instance.invoke("consent_sign", { access: session.accept.responderAccess, signatureHex: SIG_RESPONDER }),
+  ]);
+  assert.deepEqual(results.map((result) => result.stage), ["consented", "consented"]);
+  assert.equal(results[0].consentDigest, results[1].consentDigest);
+  const events = instance.store.timeline(session.invite.sessionId).events;
+  assert.equal(events.filter((event) => event.type === "consent").length, 2);
+  // The session goes on as normal.
+  const receipt = await instance.invoke("channel_open", { access: session.invite.initiatorAccess });
   assert.equal(receipt.anchors.length, 3);
 });

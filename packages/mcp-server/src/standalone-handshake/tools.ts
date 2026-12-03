@@ -201,7 +201,7 @@ export function registerStandaloneTools(server: any, invoke: (name: string, args
         const retryable = typeof observedName === "string" && RETRYABLE_ERROR_NAMES.has(observedName);
         // Unauthenticated clients see reason codes and constants only — never raw error messages.
         const body = error instanceof StandaloneAdmissionError
-          ? { error: error.reason, retryable: false, ...stamp }
+          ? { error: error.reason, retryable: false, ...(error.terminal ? { terminal: error.terminal, thenCall: "handshake_next" } : {}), ...stamp }
           : retryable
             ? definition.name === "handshake_next"
               // An agent loops on `action`: a temporary outage of handshake_next itself (e.g. the

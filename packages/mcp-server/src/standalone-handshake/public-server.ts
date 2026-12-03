@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { isIPv6, SocketAddress } from "node:net";
 
 import { handshakeStateDir } from "../handshake-core/durable-store.js";
 import { createHandleMap } from "../handshake-core/handle-map.js";
@@ -9,6 +10,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { isJsonContentType } from "@modelcontextprotocol/sdk/shared/mediaType.js";
 import { isOversizedBatch, writeBatchTooLarge, writeJsonRpcError } from "../jsonrpc-limits.js";
 
+import { StandaloneTransientCoordinatorError } from "./coordinator.js";
 import { standaloneRequestContext } from "./long-poll.js";
 import { StandaloneAdmissionError } from "./session-store.js";
 import { STANDALONE_DEFAULT_ENDPOINT, STANDALONE_HANDSHAKE_PROTOCOL, STANDALONE_PLAYBOOK_VERSION } from "./protocol.js";
@@ -22,6 +24,11 @@ const LISTEN_ACCESS_HANDLE = /^csla_[A-Za-z0-9_-]{22}$/;
 const LISTEN_HANDLE_TTL_MS = 24 * 60 * 60_000;
 const ROLE_ACCESS_HANDLE_TTL_MS = 60 * 60_000;
 const ROLE_ACCESS_HANDLE_LIMIT = 10_000;
+// Tools that commit a new role, whose result needs a new role handle.
+const ROLE_COMMITTING_TOOLS = new Set(["handshake_invite", "handshake_accept_invitation", "handshake_accept_from_mailbox"]);
+// Largest request body /connect/mcp reads. The largest legitimate request is about 960 KiB
+// with worst-case JSON escaping, so the cap leaves headroom above it.
+export const MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024;
 
 // A playbook an LLM agent can follow end to end from one natural-language request.
 // Kept to at most 25 lines (asserted in tests) so it survives being pasted into a prompt.
@@ -82,11 +89,33 @@ function transportReadsBody(req: IncomingMessage): boolean {
   return !!accept && accept.includes("application/json") && accept.includes("text/event-stream") && isJsonContentType(joinedHeader(req, "content-type"));
 }
 
-/** The whole request body, unbounded, as the transport itself reads it. */
-function readWholeBody(req: IncomingMessage): Promise<Buffer> {
+/**
+ * The whole request body, or undefined when it is larger than maxBytes: refused from a declared Content-Length
+ * before anything is read, otherwise as soon as the bytes read pass the cap. Nothing more is kept: the rest is
+ * discarded unread so the client (still sending) receives the 413 instead of a reset connection.
+ */
+function readWholeBody(req: IncomingMessage, maxBytes: number): Promise<Buffer | undefined> {
   return new Promise((resolve, reject) => {
+    const declared = Number(firstHeader(req.headers["content-length"]) || "0");
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      req.resume();
+      resolve(undefined);
+      return;
+    }
     const chunks: Buffer[] = [];
-    req.on("data", (c: Buffer) => chunks.push(c));
+    let size = 0;
+    const onData = (c: Buffer) => {
+      size += c.length;
+      if (size > maxBytes) {
+        req.off("data", onData);
+        req.resume();
+        chunks.length = 0;
+        resolve(undefined);
+        return;
+      }
+      chunks.push(c);
+    };
+    req.on("data", onData);
     req.on("end", () => resolve(Buffer.concat(chunks)));
     req.on("error", reject);
   });
@@ -96,10 +125,12 @@ function readWholeBody(req: IncomingMessage): Promise<Buffer> {
 // in mapped form ("::ffff:172.30.0.3"), which never string-equals the configured
 // proxy address — collapsing every client into one rate-limit bucket. Normalize
 // both sides before comparing.
+function normalizePeerAddress(value: string): string;
+function normalizePeerAddress(value: string | undefined): string | undefined;
 function normalizePeerAddress(value: string | undefined): string | undefined {
-  if (value === undefined) return undefined;
-  const mapped = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(value.trim());
-  return mapped ? mapped[1] : value;
+  if (value === undefined || !isIPv6(value)) return value;
+  const canonical = new SocketAddress({ address: value, family: "ipv6" }).address;
+  return /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(canonical)?.[1] ?? value;
 }
 
 /**
@@ -118,6 +149,7 @@ export function standalonePublicEndpoint(headers: IncomingHttpHeaders, env: Reco
 
 /** IPv4 addresses as they are; IPv6 addresses by their /64 prefix (one subscriber allocation). */
 export function clientBucket(ip: string): string {
+  ip = normalizePeerAddress(ip);
   if (!ip.includes(":")) return ip;
   const [head, tail] = ip.toLowerCase().split("::");
   const left = head ? head.split(":") : [];
@@ -130,7 +162,8 @@ export function clientBucket(ip: string): string {
 export function standaloneClientIp(headers: IncomingHttpHeaders, remoteAddress: string | undefined, trustedProxy?: string): string {
   const peer = normalizePeerAddress(remoteAddress);
   if (trustedProxy && peer === normalizePeerAddress(trustedProxy)) {
-    return firstHeader(headers["x-forwarded-for"]).split(",")[0]?.trim() || peer || "unknown";
+    const forwarded = firstHeader(headers["x-forwarded-for"]).split(",")[0]?.trim();
+    return normalizePeerAddress(forwarded) || peer || "unknown";
   }
   return peer ?? "unknown";
 }
@@ -170,11 +203,11 @@ class StandaloneRoleAccessError extends Error {
 // Two handle kinds, both in sealed HandleMaps (handshake-core/handle-map.ts): csha_ for a
 // role in one session (sliding 60 minutes), csla_ for a listener's mailbox (sliding 24 hours,
 // the mailbox's own idle lifetime).
-function createRoleAccessBroker(invoke: (name: string, args: Record<string, unknown>) => Promise<unknown>, now: () => number, stateDir: string | undefined, onHandles?: (handles: { discard(): void; close(): void }) => void) {
+function createRoleAccessBroker(invoke: (name: string, args: Record<string, unknown>) => Promise<unknown>, now: () => number, stateDir: string | undefined, onHandles?: (handles: { discard(): void; close(): void }) => void, roleHandleLimit = ROLE_ACCESS_HANDLE_LIMIT) {
   const roles = createHandleMap({
     label: "standalone/csha",
     prefix: "csha_",
-    limit: ROLE_ACCESS_HANDLE_LIMIT,
+    limit: roleHandleLimit,
     now,
     ...(stateDir === undefined ? {} : { path: join(stateDir, "role-handles.json") }),
   });
@@ -194,12 +227,12 @@ function createRoleAccessBroker(invoke: (name: string, args: Record<string, unkn
   });
 
   // One live handle per access token: a client that keeps passing the raw token gets the
-  // same handle back (TTL refreshed) instead of minting a new one each call.
+  // same handle back (TTL refreshed) instead of minting a new one each call. Only called after
+  // the tool ran, which may have committed: when the map is full the raw token itself is the
+  // roleAccess (resolve accepts raw tokens), so a committed call never fails here.
   function issue(access: unknown): string {
     if (typeof access !== "string" || access.length < 20 || access.length > 4096) throw new StandaloneRoleAccessError();
-    const handle = roles.issue(access, now() + ROLE_ACCESS_HANDLE_TTL_MS);
-    if (handle === undefined) throw new StandaloneRoleAccessError();
-    return handle;
+    return roles.issue(access, now() + ROLE_ACCESS_HANDLE_TTL_MS) ?? access;
   }
 
   // One live csla_ handle per mailbox: a re-claim's handle revokes the previous one.
@@ -226,6 +259,8 @@ function createRoleAccessBroker(invoke: (name: string, args: Record<string, unkn
   }
 
   return async (name: string, args: Record<string, unknown>) => {
+    // A new role whose handle has no room is refused (retryably) before anything commits.
+    if (ROLE_COMMITTING_TOOLS.has(name) && !roles.hasRoom()) throw new StandaloneTransientCoordinatorError();
     if (STANDALONE_ROLE_SCOPED_TOOLS.includes(name as never)) {
       const resolved = resolve(args.access);
       const result = (await invoke(name, { ...args, access: resolved.signedAccess })) as Record<string, unknown>;
@@ -269,6 +304,8 @@ export function createStandaloneHttpHandler(options: {
   env?: Record<string, string | undefined>;
   /** Durable state directory for role handles; defaults to HANDSHAKE_STATE_DIR/standalone-handshake. */
   stateDir?: string;
+  /** Cap on live csha_ role handles; defaults to ROLE_ACCESS_HANDLE_LIMIT. */
+  roleHandleLimit?: number;
 }) {
   const now = options.now ?? Date.now;
   const env = options.env ?? process.env;
@@ -276,7 +313,7 @@ export function createStandaloneHttpHandler(options: {
   const allowCall = limiter(options.callsPerMinute ?? 120, 60_000, now);
   const allowListen = limiter(options.listensPerHour ?? 30, 60 * 60_000, now);
   let handles: { discard(): void; close(): void } | undefined;
-  const invoke = createRoleAccessBroker(options.invoke, now, options.stateDir ?? handshakeStateDir("standalone-handshake", env), (map) => { handles = map; });
+  const invoke = createRoleAccessBroker(options.invoke, now, options.stateDir ?? handshakeStateDir("standalone-handshake", env), (map) => { handles = map; }, options.roleHandleLimit);
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     if ((req.url ?? "").split("?")[0] !== "/connect/mcp") {
       res.writeHead(404, { "content-type": "application/json" });
@@ -297,7 +334,11 @@ export function createStandaloneHttpHandler(options: {
     // the transport's own answer, byte for byte.
     let parsedBody: unknown;
     if (req.method === "POST" && transportReadsBody(req)) {
-      const raw = await readWholeBody(req);
+      const raw = await readWholeBody(req, MAX_REQUEST_BODY_BYTES);
+      if (raw === undefined) {
+        writeJsonRpcError(res, 413, -32600, "Request body is larger than 2 MiB.");
+        return;
+      }
       try {
         parsedBody = JSON.parse(new TextDecoder().decode(raw));
       } catch {

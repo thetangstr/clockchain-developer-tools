@@ -70,6 +70,8 @@ export interface HandleMap {
   issue(token: string, expiresAt: number, options?: { group?: string }): string | undefined;
   /** The token behind `handle`, or undefined. With `slideTo`, the handle's expiry moves forward. */
   resolve(handle: string, slideTo?: number): string | undefined;
+  /** True when a new token's handle would be issued now (expired handles are dropped first). */
+  hasRoom(): boolean;
   size(): number;
   close(): void;
   /** Stop without writing (a simulated crash in tests). */
@@ -240,6 +242,12 @@ export function createHandleMap(options: {
         save("soon");
       }
       return token;
+    },
+
+    hasRoom(): boolean {
+      ensureLoaded();
+      if (prune(now())) save("soon");
+      return options.evictWhenFull === true || records.size < limit;
     },
 
     size(): number {

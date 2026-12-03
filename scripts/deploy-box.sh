@@ -30,6 +30,13 @@
 #     mcp, host AND caddy are recreated (/mcp, /acm4/*, the handshake surface and anchoring drop
 #     for ~seconds). Notify the travel_mvp orchestrator and the ACM4 production owner first.
 #
+# Prerequisite: the box's checkout fetches from the public mirror thetangstr/clockchain-developer-tools
+# (remote `origin` on the box), not from clockchain-network/clockchain-mcp. Fast-forward push a merged
+# commit to the mirror's main first; otherwise the box-side checks fail with "path ... exists on disk,
+# but not in <sha>" and nothing is deployed. Locally, before any SSM call, this script checks the SHA
+# is on origin/main AND is the mirror's main or an ancestor of it (CLOCKCHAIN_BOX_MIRROR_URL overrides
+# the mirror URL).
+#
 # What it does, on the box, as root via SSM Run Command:
 #   1. refuses to run if the checkout at /opt/clockchain-mcp/app has local changes (prints them) —
 #      a blind checkout once nearly reverted production's gateway wiring; commit the box's edits to
@@ -53,6 +60,7 @@ INSTANCE_ID="${CLOCKCHAIN_BOX_INSTANCE_ID:-i-0d6765d143da7e1ea}"
 AWS_REGION="${AWS_REGION:-us-west-2}"
 APP_ROOT="${CLOCKCHAIN_MCP_APP_ROOT:-/opt/clockchain-mcp/app}"
 BASE_URL="${CLOCKCHAIN_MCP_URL:-https://mcp.clockchain.network}"
+MIRROR_URL="${CLOCKCHAIN_BOX_MIRROR_URL:-https://github.com/thetangstr/clockchain-developer-tools.git}"
 
 usage() { echo "usage: $0 <full-commit-sha> [--yes] [--full-restart] [--allow-infra-drift]   (flags in any order)" >&2; exit 64; }
 
@@ -186,6 +194,19 @@ command -v jq >/dev/null || { echo "jq required" >&2; exit 1; }
 # The commit must exist on origin/main (deploy what was reviewed, not a local branch).
 git fetch -q origin main
 git merge-base --is-ancestor "$SHA" origin/main || { echo "$SHA is not on origin/main — merge it first." >&2; exit 1; }
+# The box fetches from the public mirror (its `origin`), not from this repo's origin: the SHA must be
+# the mirror's main or an ancestor of it, or the box-side checkout fails.
+# GIT_TERMINAL_PROMPT=0: never hang on a credential prompt (a public mirror needs none).
+MIRROR_MAIN=$(GIT_TERMINAL_PROMPT=0 git ls-remote "$MIRROR_URL" refs/heads/main 2>/dev/null | cut -f1 || true)
+[[ "$MIRROR_MAIN" =~ ^[0-9a-f]{40}$ ]] || { echo "cannot read main of the box's mirror $MIRROR_URL — nothing was sent to the box." >&2; exit 1; }
+if [[ "$MIRROR_MAIN" != "$SHA" ]]; then
+  git cat-file -e "$MIRROR_MAIN^{commit}" 2>/dev/null || GIT_TERMINAL_PROMPT=0 git fetch -q "$MIRROR_URL" main ||
+    { echo "cannot fetch main of the box's mirror $MIRROR_URL — nothing was sent to the box." >&2; exit 1; }
+  git merge-base --is-ancestor "$SHA" "$MIRROR_MAIN" || {
+    echo "$SHA is not on the box's mirror: $MIRROR_URL main is ${MIRROR_MAIN:0:12}. The box fetches only from the mirror; fast-forward push it first (git push $MIRROR_URL $SHA:refs/heads/main). Nothing was sent to the box." >&2
+    exit 1
+  }
+fi
 echo "deploying $(git log -1 --format='%h %s' "$SHA") to $INSTANCE_ID ($BASE_URL), mode=$MODE"
 if [[ "$CONFIRM" != 1 ]]; then
   if [[ "$MODE" == "full-restart" ]]; then
@@ -230,10 +251,9 @@ code() { curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$@"; }
 INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"deploy-box","version":"0"}}}'
 H=$(code "$BASE_URL/health"); echo "health $H"; [[ "$H" == 200 ]]
 M=$(code "$BASE_URL/.well-known/agent-handshake.json"); echo "handshake manifest $M"; [[ "$M" == 200 ]]
-# While the ACM4 demo pin is live, /handshake/mcp serves the frozen 2.1.6
-# instance and the deployed build's handshake surface is /next/handshake/mcp.
-HS=$(code -X POST "$BASE_URL/next/handshake/mcp" -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d "$INIT"); echo "handshake initialize /next (no creds) $HS"; [[ "$HS" == 200 ]]
-PIN=$(code -X POST "$BASE_URL/handshake/mcp" -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d "$INIT"); echo "handshake initialize pinned demo (no creds) $PIN (expect 200 while the ACM4 pin is live)"
+# /handshake/mcp and /next/handshake/mcp both serve the deployed build (Caddyfile).
+HS=$(code -X POST "$BASE_URL/next/handshake/mcp" -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d "$INIT"); echo "handshake initialize /next/handshake/mcp (no creds) $HS"; [[ "$HS" == 200 ]]
+HS2=$(code -X POST "$BASE_URL/handshake/mcp" -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d "$INIT"); echo "handshake initialize /handshake/mcp (no creds) $HS2"; [[ "$HS2" == 200 ]]
 A=$(code -X POST "$BASE_URL/mcp" -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -d "$INIT"); echo "mcp without creds $A (expect 401)"; [[ "$A" == 401 ]]
 
 if [[ -n "${CC_MCP_TOKEN:-}" ]]; then

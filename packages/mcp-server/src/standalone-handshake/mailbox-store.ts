@@ -29,6 +29,7 @@ export const MAX_PENDING_PER_SOURCE = 2;
 export const MAX_MAILBOXES = 10_000;
 export const MAX_MAILBOXES_PER_KEY = 5;
 export const MAX_MAILBOXES_PER_CLIENT = 20;
+export const MAX_MAILBOXES_PER_NETWORK = 320; // across IPv6 /64s in a single /48
 export const MAX_CHALLENGES = 10_000;
 export const MAX_MAILBOX_EVENTS = 30;
 export const MAX_MAILBOX_HISTORY = 20;
@@ -55,6 +56,7 @@ export interface Mailbox {
   block: string[];
   listenDigest: string;
   clientDigest: string;
+  networkDigest?: string; // original IPv6 /48; older mailbox files only contain clientDigest
   claimedAtMs: number;
   lastActiveAtMs: number;
   invitations: MailboxInvitation[];
@@ -65,6 +67,12 @@ function digest(kind: string, value: string): string {
   return createHash("sha256").update(`${kind}\u0000${value}`, "utf8").digest("hex");
 }
 
+// The HTTP handler passes a canonical IPv6 /64 or a single IPv4 address.
+function networkDigest(client: string): string | undefined {
+  const prefix = /^([a-f0-9]+:[a-f0-9]+:[a-f0-9]+):[a-f0-9]+::\/64$/.exec(client);
+  return prefix === null ? undefined : digest("ipv6-network", prefix[1]);
+}
+
 export class MailboxRefusal extends Error {
   constructor(readonly reason: string) {
     super(reason);
@@ -72,8 +80,10 @@ export class MailboxRefusal extends Error {
   }
 }
 
-export function createMailboxStore(options: { now: () => number; stateDir?: string; coalesceMs?: number }) {
+export function createMailboxStore(options: { now: () => number; stateDir?: string; coalesceMs?: number; maxMailboxes?: number; maxMailboxesPerNetwork?: number }) {
   const now = options.now;
+  const maxMailboxes = options.maxMailboxes ?? MAX_MAILBOXES;
+  const maxMailboxesPerNetwork = options.maxMailboxesPerNetwork ?? MAX_MAILBOXES_PER_NETWORK;
   const directory = options.stateDir === undefined ? undefined : join(options.stateDir, "mailboxes");
   const mailboxes = new Map<string, Mailbox>();
   const files = new Map<string, DurableJsonFile<Mailbox>>();
@@ -146,6 +156,14 @@ export function createMailboxStore(options: { now: () => number; stateDir?: stri
         loader.discard();
       }
     }
+  }
+
+  // Older files only stored a digest of the exact client bucket. Backfill the network on
+  // the next authenticated visit from that same bucket; roaming must never move a quota.
+  function rememberNetwork(box: Mailbox, client: string | undefined): void {
+    if (box.networkDigest !== undefined || client === undefined) return;
+    const network = networkDigest(client);
+    if (network !== undefined && box.clientDigest === digest("client", client)) box.networkDigest = network;
   }
 
   function event(box: Mailbox, type: string, fields: Record<string, unknown> = {}): void {
@@ -224,14 +242,21 @@ export function createMailboxStore(options: { now: () => number; stateDir?: stri
       const existing = live(input.address, current);
       if (existing !== undefined && existing.ownerKey !== input.ownerKey) throw new MailboxRefusal("ADDRESS_TAKEN");
       if (existing !== undefined) return;
-      if (mailboxes.size >= MAX_MAILBOXES) throw new MailboxRefusal("MAILBOXES_FULL");
       const clientDigest = digest("client", input.client);
+      const network = networkDigest(input.client);
+      let byNetwork = 0;
+      let active = 0;
       let byKey = 0;
       let byClient = 0;
       for (const box of mailboxes.values()) {
+        if (current - box.lastActiveAtMs >= MAILBOX_IDLE_TTL_MS) continue;
+        active += 1;
+        if (network !== undefined && box.networkDigest === network) byNetwork += 1;
         if (box.ownerKey === input.ownerKey) byKey += 1;
         if (box.clientDigest === clientDigest) byClient += 1;
       }
+      if (active >= maxMailboxes) throw new MailboxRefusal("MAILBOXES_FULL");
+      if (byNetwork >= maxMailboxesPerNetwork) throw new MailboxRefusal("TOO_MANY_ADDRESSES_FOR_NETWORK");
       if (byKey >= MAX_MAILBOXES_PER_KEY) throw new MailboxRefusal("TOO_MANY_ADDRESSES_FOR_KEY");
       if (byClient >= MAX_MAILBOXES_PER_CLIENT) throw new MailboxRefusal("TOO_MANY_ADDRESSES_FOR_CLIENT");
     },
@@ -241,6 +266,13 @@ export function createMailboxStore(options: { now: () => number; stateDir?: stri
       this.checkClaim(input);
       const current = now();
       const existing = live(input.address, current);
+      if (existing === undefined && mailboxes.size >= maxMailboxes) {
+        // checkClaim counted only live owners. Reuse expired slots even before the next sweep.
+        for (const box of mailboxes.values()) {
+          if (current - box.lastActiveAtMs >= MAILBOX_IDLE_TTL_MS) forget(box.address);
+          if (mailboxes.size < maxMailboxes) break;
+        }
+      }
       const token = `slt_${randomBytes(32).toString("base64url")}`;
       const box: Mailbox = existing ?? {
         address: input.address,
@@ -254,6 +286,7 @@ export function createMailboxStore(options: { now: () => number; stateDir?: stri
         invitations: [],
         events: [],
       };
+      rememberNetwork(box, input.client);
       if (box.listenDigest) byListenDigest.delete(box.listenDigest);
       box.listenDigest = digest("listen", token);
       box.allow = input.allow;
@@ -267,12 +300,13 @@ export function createMailboxStore(options: { now: () => number; stateDir?: stri
     },
 
     /** The live mailbox behind a listen token (keeps it alive), or undefined. */
-    authenticate(token: string): Mailbox | undefined {
+    authenticate(token: string, client?: string): Mailbox | undefined {
       const address = byListenDigest.get(digest("listen", token));
       if (address === undefined) return undefined;
       const current = now();
       const box = live(address, current);
       if (box === undefined || box.listenDigest !== digest("listen", token)) return undefined;
+      rememberNetwork(box, client);
       box.lastActiveAtMs = current;
       persist(box, "soon");
       return box;

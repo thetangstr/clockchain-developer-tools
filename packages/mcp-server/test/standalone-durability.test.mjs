@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -14,7 +14,7 @@ import { getAddress } from "viem";
 
 import { createStandaloneCoordinator, StandaloneTransientCoordinatorError } from "../dist/standalone-handshake/coordinator.js";
 import { createStandaloneHttpHandler } from "../dist/standalone-handshake/public-server.js";
-import { BODY_RETENTION_MS } from "../dist/standalone-handshake/session-store.js";
+import { BODY_RETENTION_MS, createStandaloneSessionStore } from "../dist/standalone-handshake/session-store.js";
 import { validTerms } from "./helpers/standalone-fixtures.mjs";
 import { fakeLedger, newSessionKey, recoverLocally, verifyAndSign } from "./helpers/standalone-signer.mjs";
 
@@ -207,6 +207,37 @@ test("a closure pinned before a restart is re-anchored byte-identically after it
   const pinnedFile = readFileSync(join(w.dir, "sessions", `${invite.sessionId}.json`), "utf8");
   assert.equal(JSON.parse(pinnedFile).value.pendingClosure, undefined, "the pin is cleared once the close completes");
   assert.equal((await call("handshake_next", { access: b, waitMs: 0 })).action, "closed");
+});
+
+test("a close whose ledger write was attempted before a restart is finished after it, never replaced by a revoke", async () => {
+  const w = world();
+  let failClosure = true;
+  const flaky = {
+    ...w.ledger,
+    async log(input) {
+      if (failClosure && input.assetReferenceId.endsWith(":closure")) {
+        const error = new Error("ledger unavailable");
+        error.name = "TimeoutError";
+        throw error;
+      }
+      return w.ledger.log(input);
+    },
+  };
+  let { call } = await w.boot({ client: flaky });
+  const invite = await call("handshake_invite", { ...validTerms(), readiness: await w.readiness(call, "initiator") });
+  const accept = await call("handshake_accept_invitation", { invitation: invite.invitation, readiness: await w.readiness(call, "responder") });
+  const [a, b] = [invite.roleAccess, accept.roleAccess];
+  await w.consent(call, "initiator", a);
+  await w.consent(call, "responder", b);
+  await call("channel_open", { access: a });
+  assert.equal((await call("channel_close", { access: a })).retryable, true);
+
+  failClosure = false;
+  ({ call } = await w.boot({ client: flaky }));
+  const result = await call("channel_revoke", { access: b });
+  assert.equal(result.outcome, "closed");
+  assert.equal(result.byRole, "initiator");
+  assert.equal(entries(w.ledger, ":closure").length, 1);
 });
 
 test("a reply deadline that passed while the server was down ends the session as stalled once, with one anchor", async () => {
@@ -460,4 +491,72 @@ test("a snapshot failure after the log append still commits the send: success, n
   assert.deepEqual(read.messages.map((message) => [message.seq, message.body]), [[2, "two"]]);
   assert.equal((await call("channel_send", { access: a, kind: "question", body: "three" })).seq, 3);
   assert.equal(readFileSync(log, "utf8").trim().split("\n").length, 3);
+});
+
+for (const outcome of ["closed", "revoked", "expired", "stalled"]) {
+  test(`late channel operations identify the ${outcome} session and return its recorded anchors`, async () => {
+    const w = world();
+    const { call } = await w.boot();
+    const terms = validTerms();
+    if (outcome === "expired") terms.channelLimits.durationSeconds = "60";
+    const invite = await call("handshake_invite", { ...terms, readiness: await w.readiness(call, "initiator") });
+    const accept = await call("handshake_accept_invitation", { invitation: invite.invitation, readiness: await w.readiness(call, "responder") });
+    await w.consent(call, "initiator", invite.roleAccess);
+    await w.consent(call, "responder", accept.roleAccess);
+    await call("channel_open", { access: invite.roleAccess });
+    if (outcome === "expired") w.clock.now += 61 * MIN;
+    else if (outcome === "stalled") w.clock.now += 30 * MIN;
+    else await call(outcome === "closed" ? "channel_close" : "channel_revoke", { access: invite.roleAccess });
+    const access = accept.roleAccess;
+    const ended = await call("handshake_next", { access, waitMs: 0 });
+    assert.equal(ended.action, outcome);
+    const recorded = w.ledger.entries.size;
+    for (const [tool, args] of [["channel_close", {}], ["channel_revoke", {}], ["channel_send", { kind: "question", body: "Late?" }], ["channel_open", {}], ["consent_sign", { signatureHex: "0x" + "11".repeat(65) }]]) {
+      const refusal = await call(tool, {access, ...args});
+      assert.equal(refusal.error, outcome === "closed" ? "ALREADY_CLOSED" : outcome.toUpperCase(), tool);
+      assert.equal(refusal.retryable, false);
+      assert.deepEqual(refusal.terminal, ended.terminal, tool);
+    }
+    assert.equal(w.ledger.entries.size, recorded);
+  });
+}
+
+test("boot selects recent state within the count and byte budgets before reading session data", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const w = world();
+  const { call } = await w.boot();
+  const ids = [];
+  for (let i = 0; i < 3; i++) {
+    const invite = await call("handshake_invite", { ...validTerms(), readiness: await w.readiness(call, "initiator") });
+    ids.push(invite.sessionId);
+  }
+  await w.stop();
+  const dir = join(w.dir, "sessions");
+  const snapshot = id => join(dir, id + ".json");
+  // Make the oldest session unreadable. A parse would quarantine it.
+  writeFileSync(snapshot(ids[0]), "invalid snapshot");
+  const log = join(dir, ids[2] + ".messages.jsonl");
+  writeFileSync(log, '\n'.repeat(16_384), { mode: 0o600 });
+  ids.forEach((id, n) => utimesSync(snapshot(id), 100 + n, 100 + n));
+  const byCount = createStandaloneSessionStore({ stateDir: w.dir, maxRestoreSessions: 2 });
+  try {
+    assert.deepEqual(new Set(byCount.sessionIds()), new Set(ids.slice(1)));
+    assert.equal(readdirSync(dir).some(name => name.includes(".corrupt-")), false);
+  } finally { byCount.discard(); }
+
+  // The newest transcript exceeds this boot's total budget even though the snapshot fits.
+  const bytes = statSync(snapshot(ids[1])).size + (readdirSync(dir).includes(ids[1] + ".json.bak") ? statSync(snapshot(ids[1]) + ".bak").size : 0);
+  const byBytes = createStandaloneSessionStore({ stateDir: w.dir, maxRestoreBytes: bytes });
+  try {
+    assert.deepEqual(byBytes.sessionIds(), [ids[1]]);
+    const skipped = readFileSync(snapshot(ids[2]));
+    assert.throws(() => byBytes.createSession({ sessionId: ids[2], terms: validTerms(), termsDigest: "0".repeat(64), initiatorReadiness: {} }), /already exists/);
+    assert.deepEqual(readFileSync(snapshot(ids[2])), skipped);
+    assert.equal(statSync(log).size, 16_384);
+    assert.equal(readdirSync(dir).some(name => name.includes(".corrupt-")), false);
+  } finally { byBytes.discard(); }
+  const recovered = createStandaloneSessionStore({ stateDir: w.dir });
+  try {
+    assert.ok(recovered.sessionIds().includes(ids[2]), "a later boot can restore the skipped session");
+  } finally { recovered.discard(); }
 });
