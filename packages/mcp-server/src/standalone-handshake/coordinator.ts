@@ -1126,6 +1126,7 @@ export function createStandaloneCoordinator(options: {
     // first time; a repeat is held like a wait so an agent that has not acted cannot spin.
     const holdable = (result: Record<string, any>, _current: any) => {
       const key = promptKey(result);
+      if (result.messages?.length) return false;
       return result.action === "wait" || (key !== undefined && store.wasPrompted(session.sessionId, `${role}:${key}`));
     };
     const deliver = (result: Record<string, any>) => {

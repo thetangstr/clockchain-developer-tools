@@ -648,7 +648,7 @@ test("a revoke over an attempted close gets the close's terminal state whether o
 
 // ---- a full channel ends only by expiry, and next says so -------------------------------------------
 
-test("on a full channel the waiting party is not told the session ends as stalled", async () => {
+test("a full channel delivers unread messages immediately and offers either party closure or expiry", { timeout: 5_000 }, async () => {
   const h = harness({ coordinator: { maxMessagesPerSession: 2, stallAfterMs: MIN } });
   const { a, b } = await openedSession(h);
   const status = await h.instance.invoke("handshake_status", { access: a });
@@ -658,13 +658,25 @@ test("on a full channel the waiting party is not told the session ends as stalle
   await h.instance.invoke("channel_send", { access: b, kind: "question", body: "two" });
   assert.equal(await send(h, a, "three"), "CHANNEL_FULL");
   h.setNow(openedAtMs + 4 * MIN);
-  const read = await h.next(b); // the Responder reads "one"; it cannot answer it
-  const step = await h.next(b, { cursor: read.cursor });
-  assert.ok(step.counterpartyStalled, JSON.stringify(step));
-  assert.equal(step.counterpartyStalled.turnDeadlineAt, null);
-  const wait = step.counterpartyStalled.options.find((option) => option.option === "wait");
-  assert.doesNotMatch(wait.detail, /stalled/);
-  assert.match(wait.detail, new RegExp(new Date(Number(status.expiresAtMs)).toISOString()));
+  for (const [access, body, seq] of [[a, "two", 2], [b, "one", 1]]) {
+    const read = await h.next(access, { waitMs: 12_000 });
+    assert.equal(read.action, "wait");
+    assert.equal(read.reason, "CHANNEL_FULL");
+    assert.equal(read.reply, undefined);
+    assert.deepEqual(read.messages.map(m => [m.body, m.untrusted]), [[body, true]]);
+    assert.equal(read.cursor, seq);
+    assert.ok(read.untrustedNote);
+
+    const step = await h.next(access, { cursor: read.cursor });
+    assert.equal(step.action, "wait");
+    assert.equal(step.reason, "CHANNEL_FULL");
+    assert.equal(step.reply, undefined);
+    assert.equal(step.messages?.length ?? 0, 0);
+    assert.equal(step.cursor, seq);
+    assert.equal(step.counterpartyStalled, undefined);
+    assert.match(step.nextStep, /channel_close/);
+    assert.match(step.guidance, new RegExp(new Date(Number(status.expiresAtMs)).toISOString()));
+  }
 });
 
 // ---- a session an older build ended by expiry despite a pending close --------------------------

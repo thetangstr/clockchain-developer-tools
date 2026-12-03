@@ -204,6 +204,22 @@ export function evaluateStandaloneNext(input: {
 
   if (stage === "open") {
     const unread = store.readMessages(session.sessionId, role, cursor);
+    if (store.channelFull?.(session.sessionId)) {
+      const expiry = new Date(session.expiresAtMs).toISOString();
+      const nextStep = "Call channel_close to finish now, or wait for expiry and call handshake_next with the returned cursor.";
+      return {
+        action: "wait",
+        ...base,
+        reason: "CHANNEL_FULL",
+        guidance: `The channel reached its message limit. It expires at ${expiry}. ${nextStep}` + (unread.length ? ` ${UNTRUSTED_NOTE}` : ""),
+        nextStep,
+        tellYourUser: `The channel reached its message limit. Either party can close it now, or it will expire at ${expiry}.`,
+        retryAfterMs: WAIT_RETRY_AFTER_MS,
+        remainingMs: Math.max(0, Math.floor(session.expiresAtMs - now())),
+        cursor: nextCursor(unread, cursor),
+        ...(unread.length ? { messages: unread.map(publicMessage), untrustedNote: UNTRUSTED_NOTE } : {}),
+      };
+    }
     const reply = {
       thenCall: "channel_send",
       allowedKinds: [...session.terms.channelLimits.messageKinds],
@@ -266,13 +282,9 @@ export function evaluateStandaloneNext(input: {
     const silentSince = Math.max(seenAt ?? turn.sinceMs, turn.sinceMs);
     const sinceMs = input.nowMs - silentSince;
     if (sinceMs < stallAfterMs) return undefined;
-    // A full channel refuses every send, so nobody stalls on it: it ends only by expiry.
-    const full = store.channelFull?.(String(session.sessionId)) === true;
-    const deadline = full ? undefined : nextDeadline(session);
+    const deadline = nextDeadline(session);
     const endsAt = deadline?.outcome === "stalled" ? new Date(deadline.atMs).toISOString() : undefined;
-    const waitDetail = full
-      ? `The channel is full: no more messages can be sent. It ends at ${new Date(session.expiresAtMs).toISOString()} unless either side closes it first.`
-      : endsAt ? `Keep waiting; if nothing happens the session ends as stalled at ${endsAt}.` : "Keep waiting.";
+    const waitDetail = endsAt ? `Keep waiting; if nothing happens the session ends as stalled at ${endsAt}.` : "Keep waiting.";
     const options: JsonRecord[] = [
       { option: "wait", call: "handshake_next", detail: waitDetail },
       { option: "nudge", call: "handshake_nudge", detail: "Ask the server to nudge the counterparty (pushed if it registered a webhook; otherwise shown on its next call). Once per turn." },
