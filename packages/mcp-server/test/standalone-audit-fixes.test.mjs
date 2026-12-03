@@ -666,3 +666,41 @@ test("on a full channel the waiting party is not told the session ends as stalle
   assert.doesNotMatch(wait.detail, /stalled/);
   assert.match(wait.detail, new RegExp(new Date(Number(status.expiresAtMs)).toISOString()));
 });
+
+// ---- a session an older build ended by expiry despite a pending close --------------------------
+
+for (const landed of [true, false]) {
+  test(`a restored expired session with a leftover close pin ${landed ? "reports the close that landed" : "drops the unlanded pin, logged"}, with one ledger outcome`, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "standalone-leftover-pin-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const { h, a, sessionId, file, late, log, restart } = await closeTimedOutThenCrash(dir);
+    // What the current production build leaves: expiry was not held by the pin, and no marker.
+    const doc = JSON.parse(readFileSync(file, "utf8"));
+    doc.value.stage = "expired";
+    doc.value.endedAtMs = doc.value.expiresAtMs;
+    delete doc.value.pendingClosureWriteAttempted;
+    writeFileSync(file, JSON.stringify(doc) + "\n", { mode: 0o600 });
+    if (landed) for (const entry of late) await log(entry);
+    const errors = t.mock.method(console, "error", () => undefined);
+    const events = () => errors.mock.calls.map((call) => { try { return JSON.parse(call.arguments[0]); } catch { return {}; } }).filter((line) => line.sessionId === sessionId).map((line) => line.event);
+    const restarted = restart();
+    t.after(() => restarted.discard());
+    assert.ok(events().includes("handshake_state_leftover_closure_pin"), "logged on restore");
+
+    const step = await restarted.invoke("handshake_next", { access: a, waitMs: 0 });
+    assert.equal(step.action, "expired");
+    const kinds = step.terminal.anchors.map((anchor) => anchor.kind);
+    const expiredRecords = underReference(h, `standalone-handshake-v1:${sessionId}:closure-expired`).length;
+    if (landed) {
+      assert.ok(kinds.includes("closure"), "the close that landed is the session's closure");
+      assert.ok(!kinds.includes("expiry-closure"));
+      assert.equal(expiredRecords, 0, "no second, conflicting outcome is written");
+    } else {
+      assert.ok(events().includes("handshake_leftover_closure_pin_dropped"));
+      assert.ok(kinds.includes("expiry-closure"));
+      assert.equal(expiredRecords, 1);
+    }
+    await restarted.invoke("handshake_status", { access: a });
+    assert.equal(underReference(h, `standalone-handshake-v1:${sessionId}:closure-expired`).length, expiredRecords, "stable on later reads");
+  });
+}

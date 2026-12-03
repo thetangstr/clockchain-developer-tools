@@ -377,10 +377,12 @@ export function createStandaloneCoordinator(options: {
   // outcome has its own reference so it can never collide with a close that was mid-flight at
   // the deadline. Concurrent callers share one in-flight anchor.
   async function anchorClockClosure(session: any, ending: { kind: string; reference: string; outcome: string; byRole: string | null; atMs: number }): Promise<void> {
-    if (store.anchors(session.sessionId).some((anchor: any) => anchor.kind === ending.kind)) return;
+    if (store.anchors(session.sessionId).some((anchor: any) => anchor.kind === ending.kind || anchor.kind === "closure" || anchor.kind === "revocation")) return;
     let inFlight = clockAnchoring.get(session.sessionId);
     if (inFlight === undefined) {
       inFlight = (async () => {
+        const leftover = store.pendingClosure(session.sessionId);
+        if (leftover !== undefined && await reconcileLeftoverPin(session.sessionId, leftover)) return;
         const record = normalizeStandaloneClosure({
           schema: "clockchain.standalone-handshake-closure/v1",
           protocol: STANDALONE_HANDSHAKE_PROTOCOL,
@@ -400,6 +402,30 @@ export function createStandaloneCoordinator(options: {
       void inFlight.finally(() => clockAnchoring.delete(session.sessionId)).catch(() => undefined);
     }
     await inFlight;
+  }
+
+  // A closure pinned on a session that an older build then ended by the clock (it held
+  // stalls, not expiry). Its write may be on the ledger: if it landed, that closure is the
+  // session's ledger record and no clock closure is written beside it. If it did not land (by
+  // now, long after the attempt), the pin is dropped, logged, and the clock's closure is
+  // anchored under its own reference.
+  async function reconcileLeftoverPin(sessionId: string, pinned: Readonly<Record<string, any>>): Promise<boolean> {
+    const reference = closureReference(sessionId);
+    const digest = standaloneCanonicalRecord(pinned).digest;
+    const found = await client.searchAsset(reference);
+    if (!(Array.isArray(found) ? found : []).some((entry: any) => entry.assetReferenceId === reference && entry.assetHash === digest)) {
+      console.error(JSON.stringify({ event: "handshake_leftover_closure_pin_dropped", sessionId, outcome: pinned.outcome, byRole: pinned.byRole, stage: store.getSession(sessionId)?.stage }));
+      store.clearPendingClosure(sessionId);
+      return false;
+    }
+    const anchor = await anchorStandalone(client, pinned, reference, false);
+    const kind = pinned.outcome === "closed" ? "closure" : "revocation";
+    store.batch(() => {
+      store.addAnchors(sessionId, [{ kind, ...anchor }]);
+      store.appendEvent(sessionId, { type: pinned.outcome === "closed" ? "close" : "revoke", byRole: pinned.byRole, anchor: anchorSummary({ kind, ...anchor }) });
+      store.clearPendingClosure(sessionId);
+    });
+    return true;
   }
 
   function serialClosure<T>(sessionId: string, work: () => Promise<T>): Promise<T> {

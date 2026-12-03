@@ -479,6 +479,9 @@ export function createStandaloneSessionStore(options: {
       // .bak is a snapshot older than the last write, so either counts as attempted.
       if (session.pendingClosureWriteAttempted !== false || fromBackup) session.pendingClosureWriteAttempted = true;
       pendingClosures.set(session.sessionId, session.pendingClosure);
+      // Older builds let the clock end a session despite a pending closure (expiry was not
+      // held). The coordinator reconciles it before anchoring any clock closure.
+      if (session.stage !== "open") console.error(JSON.stringify({ event: "handshake_state_leftover_closure_pin", sessionId: session.sessionId, stage: session.stage }));
     }
   }
 
