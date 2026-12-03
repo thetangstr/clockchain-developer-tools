@@ -299,3 +299,42 @@ test("a revoke over a failed close whose record did reach the ledger completes t
   assert.equal((await h.instance.invoke("handshake_status", { access: a })).stage, "closed");
   assert.equal([...h.ledger.entries.values()].filter((entry) => entry.assetReferenceId === `standalone-handshake-v1:${sessionId}:closure`).length, 1);
 });
+
+test("while a closure is pending, handshake_next tells neither party to send, then reports the terminal state", async () => {
+  // A close by the Initiator after its first message: the Responder has an unread message.
+  const h = harness();
+  const { a, b } = await openedSession(h);
+  await h.instance.invoke("channel_send", { access: a, kind: "question", body: "Tuesday?" });
+  const outage = closureOutage(h);
+  await assert.rejects(h.instance.invoke("channel_close", { access: a }), /ledger down/);
+  for (const [access, tellYourUser] of [[a, /^I asked to close the channel/], [b, /^The other agent closed the channel/]]) {
+    const step = await h.next(access);
+    assert.equal(step.action, "wait");
+    assert.equal(step.stage, "open");
+    assert.equal(step.reason, "CLOSURE_PENDING");
+    assert.equal(step.reply, undefined);
+    assert.equal(step.messages, undefined);
+    assert.doesNotMatch(step.guidance, /channel_send/);
+    assert.match(step.tellYourUser, tellYourUser);
+  }
+  outage.down = false;
+  await h.instance.invoke("channel_close", { access: a });
+  const ended = await h.next(b);
+  assert.equal(ended.action, "closed");
+  assert.deepEqual(ended.messages.map((message) => message.body), ["Tuesday?"], "unread messages still arrive with the terminal state");
+
+  // A revoke before anything was sent: the Initiator is not told to send the first message.
+  const r = harness();
+  const opened = await openedSession(r);
+  const revokeOutage = closureOutage(r);
+  await assert.rejects(r.instance.invoke("channel_revoke", { access: opened.b }), /ledger down/);
+  for (const [access, tellYourUser] of [[opened.a, /^The other agent revoked the channel/], [opened.b, /^I asked to revoke the channel/]]) {
+    const step = await r.next(access);
+    assert.equal(step.action, "wait");
+    assert.equal(step.reason, "CLOSURE_PENDING");
+    assert.match(step.tellYourUser, tellYourUser);
+  }
+  revokeOutage.down = false;
+  await r.instance.invoke("channel_revoke", { access: opened.b });
+  assert.equal((await r.next(opened.a)).action, "revoked");
+});

@@ -177,6 +177,29 @@ export function evaluateStandaloneNext(input: {
     };
   }
 
+  if (stage === "open" && session.pendingClosure) {
+    // A close or revoke is being recorded on the ledger: admission has already stopped, so
+    // nobody is told to send. Unread messages arrive with the terminal state.
+    const pending = session.pendingClosure;
+    const verb = pending.outcome === "revoked" ? "revoke" : "close";
+    const mine = pending.byRole === role;
+    return {
+      action: "wait",
+      ...base,
+      reason: "CLOSURE_PENDING",
+      guidance:
+        `The ${pending.byRole} asked to ${verb} the channel and it is being recorded on the ledger; no more messages can be sent. ` +
+        (mine ? `If your channel_${verb} call failed, call it again: it records the same closure. ` : "") +
+        CALL_AGAIN,
+      nextStep: CALL_AGAIN,
+      tellYourUser: mine
+        ? `I asked to ${verb} the channel; it is being recorded and no more messages can be sent.`
+        : `The other agent ${pending.outcome} the channel; it is being recorded and no more messages can be sent.`,
+      retryAfterMs: WAIT_RETRY_AFTER_MS,
+      cursor,
+    };
+  }
+
   if (stage === "open") {
     const unread = store.readMessages(session.sessionId, role, cursor);
     const reply = {
