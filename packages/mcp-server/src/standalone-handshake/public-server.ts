@@ -9,6 +9,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { isJsonContentType } from "@modelcontextprotocol/sdk/shared/mediaType.js";
 import { isOversizedBatch, writeBatchTooLarge, writeJsonRpcError } from "../jsonrpc-limits.js";
 
+import { StandaloneTransientCoordinatorError } from "./coordinator.js";
 import { standaloneRequestContext } from "./long-poll.js";
 import { StandaloneAdmissionError } from "./session-store.js";
 import { STANDALONE_DEFAULT_ENDPOINT, STANDALONE_HANDSHAKE_PROTOCOL, STANDALONE_PLAYBOOK_VERSION } from "./protocol.js";
@@ -22,6 +23,8 @@ const LISTEN_ACCESS_HANDLE = /^csla_[A-Za-z0-9_-]{22}$/;
 const LISTEN_HANDLE_TTL_MS = 24 * 60 * 60_000;
 const ROLE_ACCESS_HANDLE_TTL_MS = 60 * 60_000;
 const ROLE_ACCESS_HANDLE_LIMIT = 10_000;
+// Tools that commit a new role, whose result needs a new role handle.
+const ROLE_COMMITTING_TOOLS = new Set(["handshake_invite", "handshake_accept_invitation", "handshake_accept_from_mailbox"]);
 // Largest request body /connect/mcp reads. A tool call is a few KiB (a 16 KiB message at most).
 export const MAX_REQUEST_BODY_BYTES = 1024 * 1024;
 
@@ -194,11 +197,11 @@ class StandaloneRoleAccessError extends Error {
 // Two handle kinds, both in sealed HandleMaps (handshake-core/handle-map.ts): csha_ for a
 // role in one session (sliding 60 minutes), csla_ for a listener's mailbox (sliding 24 hours,
 // the mailbox's own idle lifetime).
-function createRoleAccessBroker(invoke: (name: string, args: Record<string, unknown>) => Promise<unknown>, now: () => number, stateDir: string | undefined, onHandles?: (handles: { discard(): void; close(): void }) => void) {
+function createRoleAccessBroker(invoke: (name: string, args: Record<string, unknown>) => Promise<unknown>, now: () => number, stateDir: string | undefined, onHandles?: (handles: { discard(): void; close(): void }) => void, roleHandleLimit = ROLE_ACCESS_HANDLE_LIMIT) {
   const roles = createHandleMap({
     label: "standalone/csha",
     prefix: "csha_",
-    limit: ROLE_ACCESS_HANDLE_LIMIT,
+    limit: roleHandleLimit,
     now,
     ...(stateDir === undefined ? {} : { path: join(stateDir, "role-handles.json") }),
   });
@@ -218,12 +221,12 @@ function createRoleAccessBroker(invoke: (name: string, args: Record<string, unkn
   });
 
   // One live handle per access token: a client that keeps passing the raw token gets the
-  // same handle back (TTL refreshed) instead of minting a new one each call.
+  // same handle back (TTL refreshed) instead of minting a new one each call. Only called after
+  // the tool ran, which may have committed: when the map is full the raw token itself is the
+  // roleAccess (resolve accepts raw tokens), so a committed call never fails here.
   function issue(access: unknown): string {
     if (typeof access !== "string" || access.length < 20 || access.length > 4096) throw new StandaloneRoleAccessError();
-    const handle = roles.issue(access, now() + ROLE_ACCESS_HANDLE_TTL_MS);
-    if (handle === undefined) throw new StandaloneRoleAccessError();
-    return handle;
+    return roles.issue(access, now() + ROLE_ACCESS_HANDLE_TTL_MS) ?? access;
   }
 
   // One live csla_ handle per mailbox: a re-claim's handle revokes the previous one.
@@ -250,6 +253,8 @@ function createRoleAccessBroker(invoke: (name: string, args: Record<string, unkn
   }
 
   return async (name: string, args: Record<string, unknown>) => {
+    // A new role whose handle has no room is refused (retryably) before anything commits.
+    if (ROLE_COMMITTING_TOOLS.has(name) && !roles.hasRoom()) throw new StandaloneTransientCoordinatorError();
     if (STANDALONE_ROLE_SCOPED_TOOLS.includes(name as never)) {
       const resolved = resolve(args.access);
       const result = (await invoke(name, { ...args, access: resolved.signedAccess })) as Record<string, unknown>;
@@ -293,6 +298,8 @@ export function createStandaloneHttpHandler(options: {
   env?: Record<string, string | undefined>;
   /** Durable state directory for role handles; defaults to HANDSHAKE_STATE_DIR/standalone-handshake. */
   stateDir?: string;
+  /** Cap on live csha_ role handles; defaults to ROLE_ACCESS_HANDLE_LIMIT. */
+  roleHandleLimit?: number;
 }) {
   const now = options.now ?? Date.now;
   const env = options.env ?? process.env;
@@ -300,7 +307,7 @@ export function createStandaloneHttpHandler(options: {
   const allowCall = limiter(options.callsPerMinute ?? 120, 60_000, now);
   const allowListen = limiter(options.listensPerHour ?? 30, 60 * 60_000, now);
   let handles: { discard(): void; close(): void } | undefined;
-  const invoke = createRoleAccessBroker(options.invoke, now, options.stateDir ?? handshakeStateDir("standalone-handshake", env), (map) => { handles = map; });
+  const invoke = createRoleAccessBroker(options.invoke, now, options.stateDir ?? handshakeStateDir("standalone-handshake", env), (map) => { handles = map; }, options.roleHandleLimit);
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     if ((req.url ?? "").split("?")[0] !== "/connect/mcp") {
       res.writeHead(404, { "content-type": "application/json" });

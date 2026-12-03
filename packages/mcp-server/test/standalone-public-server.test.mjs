@@ -478,3 +478,99 @@ test("an oversized /connect/mcp body is refused with 413 before anything runs, a
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+async function roleHandleServer(invoke, roleHandleLimit) {
+  const handler = createStandaloneHttpHandler({ invoke, invitesPerHour: 100, callsPerMinute: 1_000, roleHandleLimit });
+  const server = createServer((req, res) => { void handler(req, res); });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const call = async (name, args) => {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/connect/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: ACCEPT },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    });
+    const text = await response.text();
+    const data = text.split("\n").find((line) => line.startsWith("data:"));
+    const result = JSON.parse(data ? data.slice(5) : text).result;
+    return result.structuredContent ?? JSON.parse(result.content[0].text);
+  };
+  return { call, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+const HANDLE_INVITE_ARGS = {
+  reference: "r",
+  purpose: "p",
+  channelLimits: { durationSeconds: "600", messageKinds: ["note"], maxMessageBytes: "4096" },
+  identityPolicy: { erc8004: "not_required", chainId: null, registryAddress: null },
+  readiness: {
+    sessionKeyAddress: `0x${"1".repeat(40)}`,
+    identity: null,
+    authorityStatement: { accountableParty: "party", statement: "statement" },
+    authoritySignatureHex: `0x${"2".repeat(130)}`,
+    capabilityManifest: { dataHandlingClass: "public", purpose: "test" },
+  },
+};
+
+test("a full role-handle map refuses committing tools retryably before they commit", async () => {
+  const commits = [];
+  let n = 0;
+  const server = await roleHandleServer(async (name) => {
+    commits.push(name);
+    n += 1;
+    return { sessionId: `s${n}`, initiatorAccess: `sat_${String(n).repeat(40)}`, responderAccess: `sat_${String(n).repeat(40)}r` };
+  }, 1);
+  try {
+    const first = await server.call("handshake_invite", HANDLE_INVITE_ARGS);
+    assert.match(first.roleAccess, /^csha_/);
+    const retryable = { error: "HANDSHAKE_TEMPORARILY_UNAVAILABLE", retryable: true, retryAfterMs: 5000 };
+    for (const [name, args] of [
+      ["handshake_invite", HANDLE_INVITE_ARGS],
+      ["handshake_accept_invitation", { invitation: `chs2.${"i".repeat(100)}`, readiness: HANDLE_INVITE_ARGS.readiness }],
+      ["handshake_accept_from_mailbox", { access: `slt_${"m".repeat(40)}`, invitationId: "mbi_xxxxxxxx", readiness: HANDLE_INVITE_ARGS.readiness }],
+    ]) {
+      const refused = await server.call(name, args);
+      assert.deepEqual({ error: refused.error, retryable: refused.retryable, retryAfterMs: refused.retryAfterMs }, retryable, name);
+    }
+    assert.deepEqual(commits, ["handshake_invite"], "nothing committed while the map was full");
+    // The first role still works through its handle.
+    const status = await server.call("handshake_status", { access: first.roleAccess });
+    assert.equal(status.roleAccess, first.roleAccess);
+  } finally {
+    await server.close();
+  }
+});
+
+test("a committing tool that races past the room check still returns a working roleAccess", async () => {
+  const seen = [];
+  let arrived = 0;
+  let release;
+  const barrier = new Promise((resolve) => { release = resolve; });
+  const server = await roleHandleServer(async (name, args) => {
+    if (name !== "handshake_invite") {
+      seen.push(args.access);
+      return { ok: true };
+    }
+    arrived += 1;
+    const access = `sat_${String(arrived).repeat(40)}`;
+    if (arrived === 2) release();
+    await barrier;
+    return { sessionId: `s${arrived}`, initiatorAccess: access };
+  }, 1);
+  try {
+    // Both pass the room check before either commits; only one handle fits.
+    const results = await Promise.all([server.call("handshake_invite", HANDLE_INVITE_ARGS), server.call("handshake_invite", HANDLE_INVITE_ARGS)]);
+    for (const result of results) {
+      assert.equal(result.error, undefined, JSON.stringify(result));
+      assert.match(result.roleAccess, /^(?:csha_|sat_)/);
+    }
+    assert.equal(results.filter((result) => result.roleAccess.startsWith("csha_")).length, 1);
+    // Whatever came back works as access for the role it was issued to.
+    for (const result of results) {
+      const status = await server.call("handshake_status", { access: result.roleAccess });
+      assert.equal(status.error, undefined);
+    }
+    assert.deepEqual(new Set(seen), new Set([`sat_${"1".repeat(40)}`, `sat_${"2".repeat(40)}`]));
+  } finally {
+    await server.close();
+  }
+});
