@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { V2_HELPER_VERSION } from "./instructions.js";
+import { V2_HELPER_VERSION, V2_TERMS_CONSENT } from "./instructions.js";
 import {
   AGENT_HANDSHAKE_V2_CHAIN_ID,
   AGENT_HANDSHAKE_V2_REGISTRY_ADDRESS,
@@ -125,7 +125,7 @@ const definitions = Object.freeze([
     schema: { invitation: z.string().min(80).max(4096), acceptanceIdempotencyKey: acceptanceIdempotencyKey.optional() },
   },
   { name: "agent_handshake_join", title: "Join handshake", description: "Bind this fresh local agent and its exact local policy to the assigned role.", schema: { access, helperVersion: z.literal(V2_HELPER_VERSION), sessionKeyAddress: z.string().regex(/^0x[0-9a-fA-F]{40}$/), policyDigest: z.string().regex(/^[0-9a-f]{64}$/) } },
-  { name: "agent_handshake_status", title: "Read handshake status", description: "Read public progress for this role and session.", schema: { access } },
+  { name: "agent_handshake_status", title: "Read handshake status", description: "Supply either access to read role progress, or the exact private invitation to preview its bound terms without claiming it. Supply exactly one.", schema: { access: access.optional(), invitation: z.string().min(80).max(4096).optional() } },
   { name: "agent_handshake_next", title: "Get next handshake operation", description: "Get the next typed local signing or registration operation, or wait safely.", schema: { access, waitMs: z.number().int().min(0).max(15_000).optional() } },
   { name: "agent_handshake_submit_checkpoint", title: "Submit adapter release checkpoint", description: "Submit the signed private adapter checkpoint and exact artifact signature that authorize release of the pending proposal or acceptance.", schema: { access, artifactSignatureHex: z.string().regex(/^0x[0-9a-f]{130}$/), checkpoint: z.record(z.string(), z.unknown()) } },
   { name: "agent_handshake_submit", title: "Submit local signature", description: "Submit only a signature over the exact bytes returned by the coordinator and the unchanged local-policy digest.", schema: { access, policyDigest: z.string().regex(/^[0-9a-f]{64}$/), signatureHex: z.string().regex(/^0x[0-9a-f]{130}$/) } },
@@ -239,15 +239,12 @@ export function registerV2PublicTools(
         const body: Record<string, unknown> = retryable
           ? { error: "HANDSHAKE_TEMPORARILY_UNAVAILABLE", retryable: true, retryAfterMs: Number.isSafeInteger(hinted) && hinted > 0 ? hinted : 5000 }
           : { error: "HANDSHAKE_UNAVAILABLE", retryable: false, ...(reason ? { reason } : {}) };
-        // terms_mismatch additionally returns the host-published terms — public
-        // discovery data — so the caller can resubmit inside the same window.
-        // The note teaches verification, not blind trust: a careful agent
-        // should confirm the fixture is identical-fielded before re-signing.
+        // Public host terms are informational until the operator explicitly approves them.
         if (!retryable && errorName === "V2TermsMismatchError") {
           const publishedTerms = (error as { publishedTerms?: unknown }).publishedTerms;
           if (publishedTerms !== null && typeof publishedTerms === "object" && !Array.isArray(publishedTerms)) {
             body.publishedTerms = publishedTerms;
-            body.note = "publishedTerms are the same fixed public session terms this endpoint returns to every caller — fixture data, not a substitution targeted at your request. Verify before resubmitting: publishedTerms.identityPolicy (erc8004, chainId, registryAddress) must be identical to what you sent — a changed identityPolicy or chain is a genuine red flag; refuse and report it. If it is identical, call agent_handshake_invite again with publishedTerms verbatim.";
+            body.note = V2_TERMS_CONSENT;
           }
         }
         return withMeta(retryable

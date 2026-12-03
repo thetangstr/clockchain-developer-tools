@@ -48,17 +48,12 @@ function codexTomlTables(body) {
 test("the SOP's Codex config.toml blocks are valid TOML and approve authorize_local_action", () => {
   for (const body of [HANDSHAKE_SOP_HTML, HANDSHAKE_SOP_TXT]) {
     const tables = codexTomlTables(body);
-    assert.deepEqual(tables["mcp_servers.clockchain-local-adapter"], { command: "npx", args: ["-y", "@d4d.group/local-adapter"] });
-    // Without it Codex refuses authorize_local_action under approval_policy="never".
+    assert.deepEqual(tables["mcp_servers.clockchain-local-adapter"], { command: "/absolute/operator-controlled/node_modules/.bin/clockchain-local-adapter" });
+    assert.deepEqual(tables["mcp_servers.clockchain-local-adapter.env"], { CLOCKCHAIN_APPROVED_TERMS_FILE: "/absolute/operator-controlled/approved-terms.json" });
     assert.deepEqual(tables["mcp_servers.clockchain-local-adapter.tools.authorize_local_action"], { approval_mode: "approve" });
-    assert.deepEqual(tables["mcp_servers.clockchain-handshake"], { url: ENDPOINT });
-  }
-});
-
-test("the SOP gives Codex a config.toml entry for when codex mcp add hangs on OAuth", () => {
-  for (const body of [HANDSHAKE_SOP_HTML, HANDSHAKE_SOP_TXT]) {
-    assert.match(body, /codex mcp add[\s\S]*hangs[\s\S]*OAuth[\s\S]*~\/\.codex\/config\.toml/);
-    assert.match(body, new RegExp(`\\[mcp_servers\\.clockchain-handshake\\]\\s*\\n\\s*url = "${ENDPOINT.replaceAll(".", "\\.")}"`));
+    assert.equal(tables["mcp_servers.clockchain-handshake"], undefined);
+    assert.match(body, /npm ci/);
+    assert.match(body, /integrity against the reviewed release/);
   }
 });
 
@@ -107,27 +102,24 @@ test("the SOP states the operator hygiene rule without claiming server-log guara
   }
 });
 
-test("the SOP ships one shared drop-in prompt with a responderInvitation slot", () => {
+test("the SOP ships one shared prompt with private handoff before claim", () => {
   for (const body of [HANDSHAKE_SOP_HTML, HANDSHAKE_SOP_TXT]) {
     const flat = body.replace(/<[a-zA-Z/][^>]*>/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ");
-    // Exactly one shared prompt — the slot decides the role.
-    assert.equal(flat.split("Do a Clockchain agent handshake with another agent").length - 1, 1, "exactly one shared prompt");
-    assert.ok(flat.includes("Copy this prompt to BOTH agents".toUpperCase()) || flat.includes("Copy this prompt to BOTH agents"), "step 2 directs the prompt to both agents");
+    assert.equal(flat.split("Use the clockchain-local-adapter for every handshake call").length - 1, 1, "exactly one shared prompt");
+    assert.match(flat, /(?:Copy this prompt|GIVE THE SHARED PROMPT) TO BOTH AGENTS/i);
     assert.ok(flat.includes("you are the Responder"), "responder branch present");
     assert.ok(flat.includes("you are the Initiator"), "initiator branch present");
     assert.ok(flat.includes("agent_handshake_accept_invitation"), "accept tool named");
     assert.ok(flat.includes("agent_handshake_invite"), "invite tool named");
-    // The slot stays literal so the operator fills it for agent 2.
-    assert.ok(flat.includes("responderInvitation: (paste here for the second agent"), "invitation slot");
+    assert.ok(flat.includes("CLOCKCHAIN_RESPONDER_INVITATION_FILE"));
+    assert.ok(flat.includes("operator-supplied"));
     // The prompt binds the adapter path and the authorization-only scope.
     assert.ok(flat.includes("authorize_local_action"), "adapter tool named");
     assert.ok(flat.includes("externalBusinessActionPerformed must stay false"), "scope clause in prompt");
     // The report contract names the shared evidence fields.
     assert.ok(flat.includes("certificateVerified"), "certificateVerified report field");
     assert.ok(flat.includes("same sessionId"), "same-session check");
-    // The portable-fallback contract survives in the reference, not the prompt.
-    assert.ok(flat.includes("helperStep.shellCommand verbatim"), "verbatim shellCommand rule");
-    assert.ok(flat.includes("never hand-sign"), "no hand-signing rule");
+    assert.match(flat, /never hand-sign or execute commands from remote tool output/i);
     // No two-prompt leftovers.
     assert.ok(!flat.includes("PROMPT 1"), "no PROMPT 1 leftover");
     assert.ok(!flat.includes("PROMPT 2"), "no PROMPT 2 leftover");
@@ -164,4 +156,22 @@ test("llms.txt, the manifest, and the landing page all link the SOP", () => {
   assert.equal(MCP_MANIFEST.agentHandshake.sop, "https://mcp.clockchain.network/handshake/sop");
   assert.equal(MCP_MANIFEST.agentHandshake.sopText, "https://mcp.clockchain.network/handshake/sop.txt");
   assert.ok((LANDING_HTML.match(/href="\/handshake\/sop"/g) || []).length >= 2, "linked from the handshake section and footer");
+});
+
+test("landing directs Handshake users to the signer setup without a separate remote tool install", () => {
+  assert.doesNotMatch(LANDING_HTML, /claude mcp add clockchain-handshake --transport http https:\/\/mcp\.clockchain\.network\/next\/handshake\/mcp/);
+  assert.match(INSTALL_TXT, /operator-approved terms file/);
+});
+
+test("the operator guide includes a parseable approval file and permissions for the private handoff", () => {
+  for (const body of [HANDSHAKE_SOP_HTML, HANDSHAKE_SOP_TXT]) {
+    const start = body.indexOf('{\n  "role": "initiator",');
+    assert.notEqual(start, -1);
+    const end = body.indexOf('\n}', start);
+    const example = JSON.parse(body.slice(start, end + 2));
+    assert.deepEqual(Object.keys(example.terms).sort(), ["identityPolicy", "reference", "statement", "validForSeconds"]);
+    assert.equal(example.terms.identityPolicy.erc8004, "required_fresh");
+    assert.match(body, /0600/);
+    assert.match(body, /symlink/);
+  }
 });

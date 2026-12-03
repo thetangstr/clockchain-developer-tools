@@ -133,6 +133,11 @@ function createRoleAccessBroker(
     // Receipts (opt-in): the hook observes the RAW coordinator call and returns/throws
     // exactly what it does. Without a hook this is the original `inner` call.
     const invoke: V2PublicInvoke = hook === undefined ? inner : (n, a) => hook(n, a, inner);
+    if (name === "agent_handshake_status" && typeof args.invitation === "string") {
+      if (args.access !== undefined) throw new V2RoleAccessError();
+      const { sessionId, terms, invitationExpiresAtMs } = object(await invoke(name, args));
+      return { sessionId, terms, invitationExpiresAtMs };
+    }
     if (ROLE_SCOPED_TOOLS.has(name)) {
       const resolved = resolve(args.access);
       const result = object(await invoke(name, { ...args, access: resolved.signedAccess }));

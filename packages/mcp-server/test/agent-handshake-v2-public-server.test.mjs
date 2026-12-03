@@ -61,8 +61,7 @@ test("public initialization leads with the immutable local-authority boundary", 
   assert.match(first, /local signing/i);
   assert.match(first, /2\.1\.8/);
   assert.equal(first.includes(pin.manifestDigest), false);
-  assert.match(first, /digest is encoded only in the exact verified command below/i);
-  assert.equal(instructions.split(pin.manifestDigest).length - 1, 1);
+  assert.doesNotMatch(instructions, /node --input-type=commonjs --eval/);
   assert.ok(first.includes(pin.allowedAssetPrefix));
   assert.ok(first.includes(pin.hostRoots[0].kid));
   assert.ok(first.includes(pin.hostRoots[0].fingerprint));
@@ -70,40 +69,13 @@ test("public initialization leads with the immutable local-authority boundary", 
   assert.equal(instructions.includes("native signature"), false);
   assert.equal(instructions.includes("node ./clockchain-agent-handshake.cjs"), false);
   assert.match(instructions, /Node 24/);
-  assert.ok(instructions.includes(V2_VERIFIED_HELPER_BOOTSTRAP));
-  assert.match(instructions, /compile only those verified bytes in memory/i);
   assert.match(instructions, /short opaque local handle/i);
   assert.match(instructions, /never send it to the other stakeholder or to any endpoint other than this one/i);
   assert.match(instructions, /showing it to your own operator is expected/i);
-  // The adapter is the documented default: presented before the portable
-  // fallback, a one-time install that holds the pinned assets and re-verifies
-  // them per call — never "already preloaded" files in the workspace.
-  assert.ok(instructions.indexOf("ADAPTER ASSET PATH") < instructions.indexOf("PORTABLE FALLBACK"), "adapter path precedes the portable fallback");
-  assert.match(instructions, /adapter asset path \(default\).*one-time install.*digest-pinned.*re-verif.*every call/is);
-  assert.ok(instructions.includes("claude mcp add clockchain-local-adapter -- npx -y @d4d.group/local-adapter"));
-  // The Codex entry is valid multi-line TOML (one header or key per line) and
-  // carries the approval table Codex needs under approval_policy="never".
-  assert.ok(instructions.includes([
-    "[mcp_servers.clockchain-local-adapter]",
-    'command = "npx"',
-    'args = ["-y", "@d4d.group/local-adapter"]',
-    "[mcp_servers.clockchain-local-adapter.tools.authorize_local_action]",
-    'approval_mode = "approve"',
-  ].join("\n")));
-  assert.match(instructions, /approval_mode = "approve"\n[^\n]*without it Codex refuses authorize_local_action under approval_policy="never"/);
-  assert.doesNotMatch(instructions, /\[mcp_servers\.[^\]\n]+\][^\S\n]*\S/, "no TOML table header shares its line");
-  assert.match(instructions, /localAction carries approvalTool.*helperStep\.approvalTool.*once per step.*zero-input.*mcp__clockchain-local-adapter__authorize_local_action.*never run helperStep\.shellCommand when approvalTool is available/is);
-  assert.match(instructions, /zero Bash commands for local actions/is);
-  assert.match(instructions, /ask the operator to install the adapter rather than falling back silently/is);
-  // The portable download-and-run path is the explicit last resort and says why.
-  assert.match(instructions, /portable fallback.*last resort.*only when.*approvalTool.*not available.*files are absent.*download/is);
-  assert.match(instructions, /runtime download-and-execute is deliberately blocked.*safety-conscious.*expected behavior, not a bug.*adapter exists precisely because/is);
-  assert.match(instructions, /execution shape.*portable fallback only.*zero Bash commands for local actions/is);
-  assert.ok(instructions.includes("curl --fail --location --proto '=https' --proto-redir '=https' --output ./manifest.json 'https://github.com/thetangstr/clockchain-handshake-v2/releases/download/v2.1.8/manifest.json'"));
-  assert.ok(instructions.includes("curl --fail --location --proto '=https' --proto-redir '=https' --output ./clockchain-agent-handshake.cjs 'https://github.com/thetangstr/clockchain-handshake-v2/releases/download/v2.1.8/clockchain-agent-handshake.cjs'"));
-  assert.match(instructions, /portable fallback.*each file as its own separate Bash tool call.*never prefix, wrap, combine/is);
-  assert.match(instructions, /every Bash action.*one standalone Bash tool call.*never combine.*do not run.*stateDirectoryCommand.*until after.*assets.*inspected/is);
-  assert.equal(instructions.includes(" ; then "), false);
+  assert.match(instructions, /Run every handshake tool through the installed local stdio adapter/);
+  assert.match(instructions, /Use authorize_local_action once per returned helper step in order/);
+  assert.match(instructions, /Never run shellCommand or shellCommandFetch/);
+  assert.match(instructions, /If the adapter or operator approval is unavailable, stop/);
   assert.match(instructions, /describes mechanics, not stakeholder authorization/i);
   assert.match(instructions, /local stakeholder's own prompt explicitly confirms/i);
   assert.match(instructions, /needed.*erc8004_registration.*pinned helper.*register.*same absolute state directory.*agent_handshake_next/is);
@@ -124,11 +96,6 @@ test("public initialization leads with the immutable local-authority boundary", 
   assert.match(instructions, /manifest digest.*applies only.*manifest\.json.*helper.*separate.*sha-256.*verified manifest/is);
   assert.match(instructions, /trust root separation.*manifest digest.*independent pin.*manifest bytes.*asset hash.*helper bytes.*host-root fingerprint.*separate.*session-key certificate.*closing certificate.*not expected.*asset bootstrap/is);
   assert.match(instructions, /after.*init.*policy.*inspect.*call agent_handshake_join.*do not.*register.*before.*join.*fund.*agent_handshake_next.*erc8004_registration/is);
-  assert.match(instructions, /approvalTool.*exact digest-bound local action.*adapter executes.*structured arguments.*Never run helperStep\.shellCommand.*approvalTool is available/is);
-  assert.match(instructions, /Compatibility clients.*stateDirectoryCommand.*helperStep\.shellCommand verbatim.*never.*concatenate.*re-encode.*payload/is);
-  assert.match(instructions, /operation.*does not include.*--payload-base64url.*do not add/is);
-  assert.match(instructions, /signing and certificate response.*authoritative payload-bearing.*helperStep\.shellCommand.*fixed adapter approvalTool.*Prefer approvalTool through the adapter/is);
-  assert.match(instructions, /summary fields.*confirmation only.*never.*reconstruct.*payload/is);
   assert.match(instructions, /Never infer that the other stakeholder stopped from a waiting response/is);
   assert.match(instructions, /HANDSHAKE_TEMPORARILY_UNAVAILABLE.*retryable: true.*retryAfterMs.*retry the same tool.*terminal protocol rejection/is);
   assert.match(instructions, /for agent_handshake_invite, temporary unavailability usually means every host session is busy.*keep retrying after retryAfterMs for up to about 3 minutes before reporting it.*host session frees up about every two minutes/is);
@@ -664,7 +631,7 @@ test("public tools distinguish retryable infrastructure failures from terminal p
   assert.equal(warnings.join("\n").includes("unexpected internal state"), false);
 });
 
-test("terms mismatch surfaces a public reason and the published terms for self-correction", async () => {
+test("terms mismatch returns the public proposal and requires fresh operator approval", async () => {
   const publishedTerms = {
     reference: "NS-1847",
     statement: "Northstar Logistics and Harbor Supply authorize these two independently controlled agents to communicate about shipment reference NS-1847 for 90 seconds.",
@@ -687,12 +654,11 @@ test("terms mismatch surfaces a public reason and the published terms for self-c
     assert.equal(body.retryable, false);
     assert.equal(body.reason, "terms_mismatch");
     assert.deepEqual(body.publishedTerms, publishedTerms);
-    // The note teaches verify-then-resubmit, not blind trust — it must name
-    // the identityPolicy identity check and the genuine red flag.
-    assert.equal(typeof body.note, "string");
-    assert.ok(body.note.includes("same fixed public session terms"));
-    assert.ok(body.note.includes("identityPolicy"));
-    assert.ok(body.note.includes("red flag"));
+    for (const field of ["reference", "statement", "validForSeconds", "identityPolicy"]) {
+      assert.ok(body.note.includes(field), field);
+    }
+    assert.match(body.note, /fresh operator approval/i);
+    assert.doesNotMatch(body.note, /call agent_handshake_invite again with publishedTerms verbatim/);
   } finally {
     await new Promise((resolve) => httpServer.close(resolve));
   }
@@ -779,4 +745,40 @@ test("public agent_handshake_next accepts bounded waitMs and rejects out-of-rang
   } finally {
     await new Promise((resolve) => httpServer.close(resolve));
   }
+});
+
+test("public status previews an exact private invitation without a role access handle", async (t) => {
+  const invitation = "v".repeat(100);
+  const expected = { terms: { reference: "private preview" }, sessionId: roleSessionId, invitationExpiresAtMs: "5000" };
+  let calls = 0;
+  const handler = createV2PublicHttpHandler({
+    pin, now: () => 1000,
+    invoke: async (name, args) => {
+      assert.equal(name, "agent_handshake_status");
+      assert.deepEqual(args, { invitation });
+      calls++;
+      return { ...expected, roleAccess: "must stay private", localAction: {} };
+    }
+  });
+  const server = createServer((req, res) => handler(req, res));
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}/handshake/mcp`;
+  const status = async (args) => (await rpc(url, "tools/call", { name: "agent_handshake_status", arguments: args })).body.result;
+  assert.deepEqual((await status({invitation})).structuredContent, expected);
+  assert.equal((await status({})).isError, true);
+  assert.equal((await status({invitation, access: roleAccess()})).isError, true);
+  assert.equal(calls, 1);
+});
+
+test("mismatch guidance and both onboarding guides preserve the operator's exact authorization", async () => {
+  const {HANDSHAKE_SOP_HTML, HANDSHAKE_SOP_TXT} = await import("../dist/handshake-sop-page.js");
+  for (const body of [buildV2Instructions(pin), HANDSHAKE_SOP_HTML, HANDSHAKE_SOP_TXT]) {
+    assert.match(body, /CLOCKCHAIN_APPROVED_TERMS_FILE/);
+    assert.match(body, /CLOCKCHAIN_RESPONDER_INVITATION_FILE/);
+    assert.match(body, /operator-supplied/);
+    assert.match(body, /@d4d\.group\/local-adapter@2\.1\.11/);
+    assert.doesNotMatch(body, /then resubmit verbatim|then resubmit\)|run shellCommandFetch verbatim|helperStep\.shellCommand verbatim/i);
+  }
+  assert.equal(buildV2Manifest(pin).adapter.install, "npx -y @d4d.group/local-adapter@2.1.11");
 });

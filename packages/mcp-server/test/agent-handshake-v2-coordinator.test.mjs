@@ -2017,3 +2017,24 @@ test("agent_handshake_next ignores an unsigned or forged host failure notice", a
   const outcome = await harness.coordinator.next({ access: harness.accesses.initiator, waitMs: 0 });
   assert.equal(outcome.stage, "awaiting_funding");
 });
+
+test("private invitation preview returns the bound terms without creating a claim or releasing access", async (t) => {
+  let currentTime = nowMs + 1;
+  const harness = await createDurableAcceptHarness(t, { serviceNowMs: () => currentTime });
+  const invited = await harness.coordinator.invite(terms);
+  const invitation = invited.responderInvitation;
+  const expected = { sessionId, terms, invitationExpiresAtMs: invited.invitationExpiresAtMs };
+  const preview = (token) => harness.coordinator.invoke("agent_handshake_status", { invitation: token });
+  const before = structuredClone(harness.messages);
+  assert.deepEqual(await preview(invitation), expected);
+  assert.deepEqual(await preview(invitation), expected);
+  assert.deepEqual(harness.messages, before);
+  assert.equal((await harness.stateStore.list()).filter((record) => record.role === "responder").length, 0);
+  await assert.rejects(() => preview(invited.initiatorAccess));
+  currentTime = Number(invited.invitationExpiresAtMs);
+  await assert.rejects(() => preview(invitation));
+  currentTime = nowMs + 1;
+  const claimed = await harness.coordinator.acceptInvitation(invitation);
+  assert.deepEqual(claimed.terms, expected.terms);
+  await assert.rejects(() => preview(invitation));
+});
