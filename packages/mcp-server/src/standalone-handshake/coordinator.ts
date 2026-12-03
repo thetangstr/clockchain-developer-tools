@@ -239,7 +239,7 @@ export function createStandaloneCoordinator(options: {
   function authedMailbox(args: Record<string, unknown>) {
     const access = args.access;
     if (typeof access !== "string" || !access.startsWith("slt_")) throw new StandaloneCoordinatorError();
-    const box = mailboxes.authenticate(access);
+    const box = mailboxes.authenticate(access, standaloneRequestContext.getStore()?.clientKey);
     if (box === undefined) throw new StandaloneAdmissionError("LISTEN_ENDED");
     return box;
   }

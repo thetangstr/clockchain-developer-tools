@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { isIPv6, SocketAddress } from "node:net";
 
 import { handshakeStateDir } from "../handshake-core/durable-store.js";
 import { createHandleMap } from "../handshake-core/handle-map.js";
@@ -124,10 +125,12 @@ function readWholeBody(req: IncomingMessage, maxBytes: number): Promise<Buffer |
 // in mapped form ("::ffff:172.30.0.3"), which never string-equals the configured
 // proxy address — collapsing every client into one rate-limit bucket. Normalize
 // both sides before comparing.
+function normalizePeerAddress(value: string): string;
+function normalizePeerAddress(value: string | undefined): string | undefined;
 function normalizePeerAddress(value: string | undefined): string | undefined {
-  if (value === undefined) return undefined;
-  const mapped = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(value.trim());
-  return mapped ? mapped[1] : value;
+  if (value === undefined || !isIPv6(value)) return value;
+  const canonical = new SocketAddress({ address: value, family: "ipv6" }).address;
+  return /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(canonical)?.[1] ?? value;
 }
 
 /**
@@ -146,6 +149,7 @@ export function standalonePublicEndpoint(headers: IncomingHttpHeaders, env: Reco
 
 /** IPv4 addresses as they are; IPv6 addresses by their /64 prefix (one subscriber allocation). */
 export function clientBucket(ip: string): string {
+  ip = normalizePeerAddress(ip);
   if (!ip.includes(":")) return ip;
   const [head, tail] = ip.toLowerCase().split("::");
   const left = head ? head.split(":") : [];
@@ -158,7 +162,8 @@ export function clientBucket(ip: string): string {
 export function standaloneClientIp(headers: IncomingHttpHeaders, remoteAddress: string | undefined, trustedProxy?: string): string {
   const peer = normalizePeerAddress(remoteAddress);
   if (trustedProxy && peer === normalizePeerAddress(trustedProxy)) {
-    return firstHeader(headers["x-forwarded-for"]).split(",")[0]?.trim() || peer || "unknown";
+    const forwarded = firstHeader(headers["x-forwarded-for"]).split(",")[0]?.trim();
+    return normalizePeerAddress(forwarded) || peer || "unknown";
   }
   return peer ?? "unknown";
 }

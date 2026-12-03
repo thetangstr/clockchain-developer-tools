@@ -296,6 +296,9 @@ one, so an admission loop in the logs names the exact refusal.
 **Staging.** The staging container (`/opt/clockchain-mcp/staging-compose.yml`, not in this repo)
 has no state volume. Test restarts there with `docker restart` (keeps the container filesystem),
 not by recreating the container, and set `HANDSHAKE_STATE_DIR` to a path inside it.
+Pin `STANDALONE_PUBLIC_ENDPOINT=https://mcp.clockchain.network/staging/connect/mcp` in the
+staging service environment. After deployment, check that
+`/staging/.well-known/standalone-handshake.json` advertises that URL.
 
 ## Hosted Shadow and sign-in
 
